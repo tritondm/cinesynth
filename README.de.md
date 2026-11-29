@@ -3,7 +3,7 @@
 🇬🇧 [English](README.md) · 🇩🇪 **Deutsch**
 
 Ein eigener Synthesizer + Song-Mixer für **zwei günstige Akai-Controller: MPK Mini MK3 und MIDImix**,
-als native Desktop-App in Rust für Linux (Windows-Version wird mitgebaut). Läuft ohne DAW,
+als native Desktop-App in Rust für Linux und Windows. Läuft ohne DAW,
 die Farben kommen live aus dem Desktop-Theme.
 
 ![cinesynth mit laufendem Beat](docs/screenshots/main.png)
@@ -41,14 +41,19 @@ Downloads gibt es auf der [Releases-Seite](https://github.com/tritondm/cinesynth
   sudo pacman -Sy cinesynth
   ```
 
-  Fingerabdruck des Schlüssels: `A10B870FE8DD23BC844E4BD5215068BDC0E1B434`.
+  Fingerabdruck des Schlüssels: `A10B870FE8DD23BC844E4BD5215068BDC0E1B434`. Vor dem Vertrauen prüfen,
+  dass `pacman-key --finger A10B870FE8DD23BC844E4BD5215068BDC0E1B434` genau diesen anzeigt.
   Oder das Paket von der Releases-Seite laden: `sudo pacman -U cinesynth-*-x86_64.pkg.tar.zst`.
   Oder selbst bauen: `cd packaging/arch && CINESYNTH_SRC="$PWD/../.." makepkg -si`
 - **Windows 10/11** (64 Bit): `cinesynth-*-windows-x86_64.zip` entpacken und `cinesynth.exe` starten.
   Einstellungen liegen in `%APPDATA%\cinesynth`, Aufnahmen in `Musik\cinesynth-aufnahmen`.
   Andere Musik-Programme vorher schließen: Unter Windows kann immer nur ein Programm ein MIDI-Gerät öffnen.
-  Die Windows-Version wird automatisch gebaut und ist weniger getestet als die Linux-Version.
+  Windows warnt beim ersten Start eventuell vor einem „unbekannten Herausgeber“, weil die exe nicht
+  signiert ist: *Weitere Informationen → Trotzdem ausführen*.
 - **Aus dem Quellcode:** `cargo build --release`, dann `./target/release/cinesynth`
+- **Deinstallieren:** Arch: `sudo pacman -R cinesynth` (danach bei Bedarf die `[cinesynth]`-Zeilen aus
+  `/etc/pacman.conf` löschen). Windows: Ordner löschen. Einstellungen bleiben in `~/.config/cinesynth`
+  bzw. `%APPDATA%\cinesynth`, Aufnahmen in `cinesynth-aufnahmen`.
 
 ### Starten
 

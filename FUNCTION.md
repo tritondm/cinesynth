@@ -315,14 +315,22 @@ Launcher-Eintrag: `~/.local/share/applications/cinesynth.desktop`.
 - **Windows:** wird auf GitHub gebaut (`windows-latest`, MSVC). Lokal prüfen:
   `rustup target add x86_64-pc-windows-gnu && cargo check --target x86_64-pc-windows-gnu`.
   `#![windows_subsystem = "windows"]` verhindert das Konsolenfenster.
-- **Release:** Version in `Cargo.toml` und `PKGBUILD` erhöhen, `cargo update -p cinesynth`,
-  committen, dann `git tag v0.2.1 && git push --tags`. Der Workflow `release.yml` baut beides
-  und hängt `cinesynth-…-windows-x86_64.zip` und `cinesynth-…-x86_64.pkg.tar.zst` an das Release.
+- **Release (Checkliste):**
+  1. Version erhöhen in `Cargo.toml`, `packaging/arch/PKGBUILD`, `packaging/aur/PKGBUILD`
+     (`pkgrel=1`) und den drei Dateien in `packaging/winget/`, dann `cargo build` (aktualisiert `Cargo.lock`).
+  2. Committen, pushen, `git tag vX.Y.Z && git push origin vX.Y.Z`.
+  3. `release.yml` baut die Windows-ZIP und das Arch-Paket, hängt beide an das Release `vX.Y.Z`
+     und aktualisiert das pacman-Repo (Release `repo`). Unter *Actions* prüfen, dass alles grün ist.
+  4. Von Hand: AUR und winget aktualisieren (siehe unten).
+  Der Tag `v0.2.0` zeigt auf einen Stand ohne `THIRD_PARTY_LICENSES`; Pakete gibt es ab `v0.2.1`.
 - **pacman-Repo:** Job `pacman-repo` in `release.yml` signiert das Arch-Paket mit dem Secret
   `GPG_PRIVATE_KEY` (optional `GPG_PASSPHRASE`), baut mit `packaging/pacman-repo/build-repo.sh`
   die Datenbank `cinesynth.db` und ersetzt damit die Dateien im festen Release `repo`.
-  Ohne Secret wird der Job mit einer Warnung übersprungen.
-- **AUR:** `packaging/aur/PKGBUILD` ist die Version fürs AUR (nur Release-Archiv). Nach einem
+  Ohne Secret wird der Job mit einer Warnung übersprungen. Signierschlüssel:
+  `A10B870FE8DD23BC844E4BD5215068BDC0E1B434` (steht auch in den READMEs; bei einem neuen Schlüssel
+  dort ändern). Lokal testen: Pakete in einen Ordner legen, `packaging/pacman-repo/build-repo.sh <ordner>`.
+- **AUR:** (Registrierung war im November 2026 vorübergehend geschlossen.)
+  `packaging/aur/PKGBUILD` ist die Version fürs AUR (nur Release-Archiv). Nach einem
   Release: `pkgver` anpassen, `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, beides ins
   AUR-Repo `ssh://aur@aur.archlinux.org/cinesynth.git` committen und pushen.
 - **winget:** `packaging/winget/` enthält die drei Manifeste (Kennung `tritondm.cinesynth`, ZIP mit

@@ -3,7 +3,7 @@
 🇬🇧 **English** · 🇩🇪 [Deutsch](README.de.md)
 
 A standalone synthesizer, drum machine and song mixer for **two cheap Akai MIDI controllers**,
-written in Rust as a native desktop app for Linux (Windows build included). No DAW needed.
+written in Rust as a native desktop app for Linux and Windows. No DAW needed.
 Colours follow the desktop theme live.
 
 ![cinesynth with the beat running](docs/screenshots/main.png)
@@ -41,7 +41,9 @@ printf '\n[cinesynth]\nServer = https://github.com/tritondm/cinesynth/releases/d
 sudo pacman -Sy cinesynth
 ```
 
-The signing key's fingerprint is `A10B870FE8DD23BC844E4BD5215068BDC0E1B434`.
+The signing key's fingerprint is `A10B870FE8DD23BC844E4BD5215068BDC0E1B434`. Check that
+`pacman-key --finger A10B870FE8DD23BC844E4BD5215068BDC0E1B434` shows exactly this before you trust it.
+
 Or download the package from the Releases page and run `sudo pacman -U cinesynth-*-x86_64.pkg.tar.zst`.
 
 Or build the package yourself from a checkout:
@@ -53,7 +55,8 @@ cd packaging/arch && CINESYNTH_SRC="$PWD/../.." makepkg -si
 **Windows 10/11** (64-bit): unzip `cinesynth-*-windows-x86_64.zip` and start `cinesynth.exe`.
 Settings are stored in `%APPDATA%\cinesynth`, recordings in `Music\cinesynth-aufnahmen`.
 Close other music apps that use the controllers first: on Windows only one app at a time
-can open a MIDI device. The Windows build is made automatically and is less tested than the Linux one.
+can open a MIDI device. Windows may warn about an "unknown publisher" on first start, because the
+exe is not code-signed: click *More info → Run anyway*.
 
 **From source** (any platform with Rust):
 
@@ -61,6 +64,10 @@ can open a MIDI device. The Windows build is made automatically and is less test
 cargo build --release
 ./target/release/cinesynth
 ```
+
+**Uninstall:** Arch: `sudo pacman -R cinesynth` (then remove the `[cinesynth]` lines from
+`/etc/pacman.conf` if you like). Windows: delete the folder. Your settings stay in
+`~/.config/cinesynth` or `%APPDATA%\cinesynth`, your recordings in `cinesynth-aufnahmen`.
 
 ## Getting started
 

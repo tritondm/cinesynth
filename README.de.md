@@ -32,8 +32,18 @@ die Farben kommen live aus dem Desktop-Theme.
 
 Downloads gibt es auf der [Releases-Seite](https://github.com/tritondm/cinesynth/releases).
 
-- **Arch Linux:** `sudo pacman -U cinesynth-*-x86_64.pkg.tar.zst`. Oder das Paket selbst bauen:
-  `cd packaging/arch && CINESYNTH_SRC="$PWD/../.." makepkg -si`
+- **Arch Linux:** über das signierte pacman-Repo, Updates kommen dann mit `pacman -Syu`:
+
+  ```sh
+  curl -sL https://github.com/tritondm/cinesynth/releases/download/repo/cinesynth.asc | sudo pacman-key --add -
+  sudo pacman-key --lsign-key A10B870FE8DD23BC844E4BD5215068BDC0E1B434
+  printf '\n[cinesynth]\nServer = https://github.com/tritondm/cinesynth/releases/download/repo\n' | sudo tee -a /etc/pacman.conf
+  sudo pacman -Sy cinesynth
+  ```
+
+  Fingerabdruck des Schlüssels: `A10B870FE8DD23BC844E4BD5215068BDC0E1B434`.
+  Oder das Paket von der Releases-Seite laden: `sudo pacman -U cinesynth-*-x86_64.pkg.tar.zst`.
+  Oder selbst bauen: `cd packaging/arch && CINESYNTH_SRC="$PWD/../.." makepkg -si`
 - **Windows 10/11** (64 Bit): `cinesynth-*-windows-x86_64.zip` entpacken und `cinesynth.exe` starten.
   Einstellungen liegen in `%APPDATA%\cinesynth`, Aufnahmen in `Musik\cinesynth-aufnahmen`.
   Andere Musik-Programme vorher schließen: Unter Windows kann immer nur ein Programm ein MIDI-Gerät öffnen.

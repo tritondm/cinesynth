@@ -32,11 +32,17 @@ Colours follow the desktop theme live.
 
 Downloads are on the [Releases page](https://github.com/tritondm/cinesynth/releases).
 
-**Arch Linux** (and Arch-based distros):
+**Arch Linux** (and Arch-based distros) – signed pacman repository, updates come with `pacman -Syu`:
 
 ```sh
-sudo pacman -U cinesynth-*-x86_64.pkg.tar.zst
+curl -sL https://github.com/tritondm/cinesynth/releases/download/repo/cinesynth.asc | sudo pacman-key --add -
+sudo pacman-key --lsign-key A10B870FE8DD23BC844E4BD5215068BDC0E1B434
+printf '\n[cinesynth]\nServer = https://github.com/tritondm/cinesynth/releases/download/repo\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Sy cinesynth
 ```
+
+The signing key's fingerprint is `A10B870FE8DD23BC844E4BD5215068BDC0E1B434`.
+Or download the package from the Releases page and run `sudo pacman -U cinesynth-*-x86_64.pkg.tar.zst`.
 
 Or build the package yourself from a checkout:
 

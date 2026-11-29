@@ -318,6 +318,10 @@ Launcher-Eintrag: `~/.local/share/applications/cinesynth.desktop`.
 - **Release:** Version in `Cargo.toml` und `PKGBUILD` erhöhen, `cargo update -p cinesynth`,
   committen, dann `git tag v0.2.1 && git push --tags`. Der Workflow `release.yml` baut beides
   und hängt `cinesynth-…-windows-x86_64.zip` und `cinesynth-…-x86_64.pkg.tar.zst` an das Release.
+- **pacman-Repo:** Job `pacman-repo` in `release.yml` signiert das Arch-Paket mit dem Secret
+  `GPG_PRIVATE_KEY` (optional `GPG_PASSPHRASE`), baut mit `packaging/pacman-repo/build-repo.sh`
+  die Datenbank `cinesynth.db` und ersetzt damit die Dateien im festen Release `repo`.
+  Ohne Secret wird der Job mit einer Warnung übersprungen.
 - **AUR:** `packaging/aur/PKGBUILD` ist die Version fürs AUR (nur Release-Archiv). Nach einem
   Release: `pkgver` anpassen, `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, beides ins
   AUR-Repo `ssh://aur@aur.archlinux.org/cinesynth.git` committen und pushen.

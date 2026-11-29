@@ -65,3 +65,56 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+
+  # Signed pacman repository, served from the fixed GitHub release "repo".
+  # Users add:  [cinesynth]  Server = https://github.com/tritondm/cinesynth/releases/download/repo
+  # Needs the secrets GPG_PRIVATE_KEY (armored secret key) and, if the key has one, GPG_PASSPHRASE.
+  pacman-repo:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [arch]
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+    steps:
+      - name: Check signing key
+        id: key
+        run: |
+          if [ -z "$GPG_PRIVATE_KEY" ]; then
+            echo "::warning::secret GPG_PRIVATE_KEY is not set, skipping the pacman repository"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install tools
+        if: steps.key.outputs.ok == 'true'
+        run: pacman -Syu --noconfirm --needed github-cli gnupg
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.ok == 'true'
+      - uses: actions/download-artifact@v4
+        if: steps.key.outputs.ok == 'true'
+        with:
+          name: arch
+          path: repo
+      - name: Sign and build repository
+        if: steps.key.outputs.ok == 'true'
+        run: |
+          export GNUPGHOME="$(mktemp -d)"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          packaging/pacman-repo/build-repo.sh repo
+      - name: Publish to release "repo"
+        if: steps.key.outputs.ok == 'true'
+        run: |
+          gh release view repo >/dev/null 2>&1 || gh release create repo --latest=false \
+            --title "pacman repository" \
+            --notes "Signed pacman repository for Arch Linux. Setup: see README. These files are replaced on every release."
+          cd repo
+          gh release upload repo ./* --clobber
+          # drop packages of older versions
+          keep=$(ls)
+          gh release view repo --json assets -q '.assets[].name' | while read -r a; do
+            grep -qxF "$a" <<<"$keep" || gh release delete-asset repo "$a" -y
+          done

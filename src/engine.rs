@@ -1,0 +1,1127 @@
+//! Audio-Engine: polyphoner Synth, Drum-Synthese, Delay, Hall.
+use crate::model::*;
+use crate::song::Song;
+use crate::rec::{gm_drum, sound_channel, RecEv, Recorder};
+use std::f32::consts::{PI, TAU};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+pub enum Cmd {
+    Note { ch: u8, note: u8, vel: u8, on: bool },
+    Cc { ch: u8, cc: u8, val: u8 },
+    Bend(f32),
+    Config(Box<Config>),
+    Focus(usize),
+    PadHit(usize, f32),
+    Panic,
+    Mix(MixEv),
+    DeckLoad(usize, Option<Arc<Song>>),
+    DeckToggle(usize),
+    DeckPlay(usize, bool),
+    DeckSeek(usize, f32),
+}
+
+/// Status der Song-Spuren für die Oberfläche.
+pub struct DeckStatus {
+    pub playing: Vec<std::sync::atomic::AtomicBool>,
+    pub pos: Vec<std::sync::atomic::AtomicU64>,
+}
+impl DeckStatus {
+    pub fn new() -> Self {
+        DeckStatus {
+            playing: (0..NUM_DECKS).map(|_| Default::default()).collect(),
+            pos: (0..NUM_DECKS).map(|_| Default::default()).collect(),
+        }
+    }
+    pub fn is_playing(&self, i: usize) -> bool {
+        self.playing[i].load(Ordering::Relaxed)
+    }
+    pub fn frame(&self, i: usize) -> u64 {
+        self.pos[i].load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Default)]
+struct DeckState {
+    song: Option<Arc<Song>>,
+    pos: f64,
+    playing: bool,
+    lo: [Svf; 2],
+    hi: [Svf; 2],
+    filt: [Svf; 2],
+    gain: f32,
+}
+
+/// Ringpuffer für das Oszilloskop (lock-free).
+pub struct Scope {
+    pub buf: Vec<AtomicU32>,
+    pub pos: AtomicUsize,
+}
+pub const SCOPE_LEN: usize = 4096;
+impl Scope {
+    pub fn new() -> Self {
+        Scope { buf: (0..SCOPE_LEN).map(|_| AtomicU32::new(0)).collect(), pos: AtomicUsize::new(0) }
+    }
+    pub fn read(&self, n: usize) -> Vec<f32> {
+        let p = self.pos.load(Ordering::Relaxed);
+        (0..n)
+            .map(|i| {
+                let idx = (p + SCOPE_LEN - n + i) % SCOPE_LEN;
+                f32::from_bits(self.buf[idx].load(Ordering::Relaxed))
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------- DSP-Bausteine
+
+#[derive(Clone, Copy, Default)]
+struct Svf {
+    ic1: f32,
+    ic2: f32,
+}
+impl Svf {
+    /// returns (lp, bp, hp)
+    #[inline]
+    fn run(&mut self, x: f32, g: f32, k: f32) -> (f32, f32, f32) {
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        let v3 = x - self.ic2;
+        let v1 = a1 * self.ic1 + a2 * v3;
+        let v2 = self.ic2 + a2 * self.ic1 + a3 * v3;
+        self.ic1 = 2.0 * v1 - self.ic1;
+        self.ic2 = 2.0 * v2 - self.ic2;
+        (v2, v1, x - k * v1 - v2)
+    }
+}
+
+#[inline]
+fn g_of(fc: f32, sr: f32) -> f32 {
+    (PI * fc.clamp(10.0, sr * 0.45) / sr).tan()
+}
+
+#[inline]
+fn blep(t: f32, dt: f32) -> f32 {
+    if t < dt {
+        let t = t / dt;
+        t + t - t * t - 1.0
+    } else if t > 1.0 - dt {
+        let t = (t - 1.0) / dt;
+        t * t + t + t + 1.0
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn osc(w: Wave, t: f32, dt: f32) -> f32 {
+    match w {
+        Wave::Saw => 2.0 * t - 1.0 - blep(t, dt),
+        Wave::Square => {
+            let s = if t < 0.5 { 1.0 } else { -1.0 };
+            s + blep(t, dt) - blep((t + 0.5) % 1.0, dt)
+        }
+        Wave::Triangle => 4.0 * (t - 0.5).abs() - 1.0,
+        Wave::Sine => (TAU * t).sin(),
+    }
+}
+
+#[inline]
+fn adv(ph: &mut f32, inc: f32) {
+    *ph += inc;
+    if *ph >= 1.0 {
+        *ph -= 1.0;
+    }
+}
+
+struct Rng(u32);
+impl Rng {
+    #[inline]
+    fn next(&mut self) -> f32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        (x as f32 / u32::MAX as f32) * 2.0 - 1.0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Idle,
+    Attack,
+    Decay,
+    Release,
+}
+
+#[derive(Clone, Copy)]
+struct Env {
+    stage: Stage,
+    level: f32,
+}
+impl Env {
+    fn new() -> Self {
+        Env { stage: Stage::Idle, level: 0.0 }
+    }
+    #[inline]
+    fn step(&mut self, ainc: f32, dcoef: f32, sus: f32, rcoef: f32) {
+        match self.stage {
+            Stage::Attack => {
+                self.level += ainc;
+                if self.level >= 1.0 {
+                    self.level = 1.0;
+                    self.stage = Stage::Decay;
+                }
+            }
+            Stage::Decay => self.level = sus + (self.level - sus) * dcoef,
+            Stage::Release => {
+                self.level *= rcoef;
+                if self.level < 1e-4 {
+                    self.level = 0.0;
+                    self.stage = Stage::Idle;
+                }
+            }
+            Stage::Idle => {}
+        }
+    }
+}
+
+#[inline]
+fn coef(t: f32, sr: f32) -> f32 {
+    (-4.6 / (t * sr)).exp()
+}
+
+// ---------------------------------------------------------------- Synth-Stimme
+
+#[derive(Clone)]
+struct Voice {
+    sound: usize,
+    input_note: u8,
+    pitch: f32,
+    freq: f32,
+    vel: f32,
+    gate: bool,
+    held_by_sustain: bool,
+    age: u64,
+    ph: [f32; 4],
+    env: Env,
+    fenv: Env,
+    fl: Svf,
+    fr: Svf,
+}
+
+impl Voice {
+    fn new() -> Self {
+        Voice {
+            sound: 0,
+            input_note: 0,
+            pitch: 60.0,
+            freq: 261.6,
+            vel: 0.0,
+            gate: false,
+            held_by_sustain: false,
+            age: 0,
+            ph: [0.0, 0.25, 0.5, 0.0],
+            env: Env::new(),
+            fenv: Env::new(),
+            fl: Svf::default(),
+            fr: Svf::default(),
+        }
+    }
+    fn active(&self) -> bool {
+        self.env.stage != Stage::Idle
+    }
+    fn release(&mut self) {
+        self.gate = false;
+        self.env.stage = Stage::Release;
+        self.fenv.stage = Stage::Release;
+    }
+}
+
+fn midi_hz(p: f32) -> f32 {
+    440.0 * 2f32.powf((p - 69.0) / 12.0)
+}
+
+// ---------------------------------------------------------------- Drums
+
+#[derive(Clone, Copy)]
+struct Drum {
+    active: bool,
+    pad: usize,
+    kind: DrumKind,
+    t: f32,
+    len: f32,
+    ratio: f32,
+    dm: f32,
+    amp: f32,
+    rev: f32,
+    dly: f32,
+    ph: f32,
+    f1: Svf,
+    f2: Svf,
+}
+
+impl Drum {
+    fn idle() -> Self {
+        Drum {
+            active: false, pad: 0, kind: DrumKind::Off, t: 0.0, len: 0.0, ratio: 1.0, dm: 1.0,
+            amp: 0.0, rev: 0.0, dly: 0.0, ph: 0.0, f1: Svf::default(), f2: Svf::default(),
+        }
+    }
+
+    #[inline]
+    fn sample(&mut self, sr: f32, rng: &mut Rng) -> f32 {
+        let t = self.t;
+        let r = self.ratio;
+        let dm = self.dm;
+        let e = |rate: f32| (-t * rate / dm).exp();
+        let sine = |f: f32, ph: &mut f32| {
+            adv(ph, f / sr);
+            (TAU * *ph).sin()
+        };
+        let out = match self.kind {
+            DrumKind::Kick => {
+                let f = r * (48.0 + 130.0 * (-t * 30.0).exp());
+                let s = sine(f, &mut self.ph) * e(5.0) + rng.next() * (-t * 400.0).exp() * 0.25;
+                (s * 1.6).tanh()
+            }
+            DrumKind::Rumble => {
+                let f = r * (40.0 + 60.0 * (-t * 20.0).exp());
+                let s = (sine(f, &mut self.ph) * 2.5 * e(1.3)).tanh() * 0.7;
+                let (lp, _, _) = self.f1.run(s + rng.next() * 0.05 * e(2.0), g_of(220.0 * r, sr), 1.2);
+                lp
+            }
+            DrumKind::Snare => {
+                let tone = sine(185.0 * r, &mut self.ph) * e(22.0) * 0.5;
+                let (_, _, hp) = self.f1.run(rng.next(), g_of(1500.0 * r, sr), 1.0);
+                tone + hp * e(14.0) * 0.7
+            }
+            DrumKind::Clap => {
+                let (_, bp, _) = self.f1.run(rng.next(), g_of(1200.0 * r, sr), 0.9);
+                let env = if t < 0.03 { (-(t % 0.01) * 300.0).exp() } else { (-(t - 0.03) * 12.0 / dm).exp() };
+                bp * env * 1.6
+            }
+            DrumKind::HatClosed | DrumKind::HatOpen => {
+                let rate = if self.kind == DrumKind::HatClosed { 60.0 } else { 7.0 };
+                let (_, _, hp) = self.f1.run(rng.next(), g_of(7000.0 * r, sr), 1.0);
+                hp * e(rate) * 0.5
+            }
+            DrumKind::Crash => {
+                let (_, _, hp) = self.f1.run(rng.next(), g_of(3500.0 * r, sr), 1.2);
+                hp * e(1.8) * 0.4 * (t * 300.0).min(1.0)
+            }
+            DrumKind::Tom => {
+                let f = r * (90.0 + 60.0 * (-t * 15.0).exp());
+                sine(f, &mut self.ph) * e(6.0)
+            }
+            DrumKind::Rim => {
+                let (_, bp, _) = self.f1.run(rng.next(), g_of(2500.0 * r, sr), 0.8);
+                sine(820.0 * r, &mut self.ph) * e(80.0) * 0.6 + bp * (-t * 120.0).exp()
+            }
+            DrumKind::Shaker => {
+                let (_, _, hp) = self.f1.run(rng.next(), g_of(5000.0 * r, sr), 1.0);
+                hp * (t / 0.012).min(1.0) * e(25.0) * 0.5
+            }
+            DrumKind::Impact => {
+                let f = r * (30.0 + 80.0 * (-t * 8.0).exp());
+                let low = sine(f, &mut self.ph) * e(0.9);
+                let (lp, _, _) = self.f1.run(rng.next(), g_of(800.0 * r, sr), 1.0);
+                ((low + lp * e(4.0) * 0.8) * 2.0).tanh() * 0.8
+            }
+            DrumKind::Riser | DrumKind::Drop => {
+                let p = (t / self.len).min(1.0);
+                let (f, amp) = if self.kind == DrumKind::Riser {
+                    (200.0 * 40f32.powf(p), p * p)
+                } else {
+                    (6000.0 * (1.0 / 40f32).powf(p), (1.0 - p) * (1.0 - p))
+                };
+                let (_, bp, _) = self.f1.run(rng.next(), g_of(f * r, sr), 0.4);
+                let tone = sine(f * r * 0.25, &mut self.ph) * 0.15;
+                (bp * 1.4 + tone) * amp
+            }
+            DrumKind::Zap => {
+                let f = r * (80.0 + 3000.0 * (-t * 25.0).exp());
+                sine(f, &mut self.ph) * e(8.0)
+            }
+            DrumKind::Off => 0.0,
+        };
+        let _ = &mut self.f2;
+        self.t += 1.0 / sr;
+        if self.t >= self.len {
+            self.active = false;
+        }
+        out * self.amp
+    }
+}
+
+fn drum_len(k: DrumKind, dm: f32) -> f32 {
+    let base = match k {
+        DrumKind::Kick => 1.2,
+        DrumKind::Rumble => 4.0,
+        DrumKind::Snare => 0.6,
+        DrumKind::Clap => 0.7,
+        DrumKind::HatClosed => 0.2,
+        DrumKind::HatOpen => 1.0,
+        DrumKind::Crash => 3.5,
+        DrumKind::Tom => 1.0,
+        DrumKind::Rim => 0.15,
+        DrumKind::Shaker => 0.3,
+        DrumKind::Impact => 6.0,
+        DrumKind::Riser => 3.0,
+        DrumKind::Drop => 2.5,
+        DrumKind::Zap => 0.8,
+        DrumKind::Off => 0.0,
+    };
+    base * dm
+}
+
+// ---------------------------------------------------------------- Effekte
+
+struct Delay {
+    l: Vec<f32>,
+    r: Vec<f32>,
+    w: usize,
+    len: usize,
+    lpl: f32,
+    lpr: f32,
+}
+impl Delay {
+    fn new(sr: f32) -> Self {
+        // punktierte Achtel bei 122 BPM
+        let len = (60.0 / 122.0 * 0.75 * sr) as usize;
+        Delay { l: vec![0.0; len], r: vec![0.0; len], w: 0, len, lpl: 0.0, lpr: 0.0 }
+    }
+    #[inline]
+    fn run(&mut self, inl: f32, inr: f32) -> (f32, f32) {
+        let dl = self.l[self.w];
+        let dr = self.r[self.w];
+        self.lpl += 0.35 * (dr - self.lpl);
+        self.lpr += 0.35 * (dl - self.lpr);
+        self.l[self.w] = (inl + inr) * 0.5 + self.lpl * 0.5;
+        self.r[self.w] = self.lpr * 0.5;
+        self.w = (self.w + 1) % self.len;
+        (dl, dr)
+    }
+}
+
+struct Allpass {
+    buf: Vec<f32>,
+    i: usize,
+}
+impl Allpass {
+    #[inline]
+    fn run(&mut self, x: f32) -> f32 {
+        let g = 0.6;
+        let b = self.buf[self.i];
+        let v = x + g * b;
+        self.buf[self.i] = v;
+        self.i = (self.i + 1) % self.buf.len();
+        b - g * v
+    }
+}
+
+struct Reverb {
+    lines: Vec<Vec<f32>>,
+    idx: [usize; 8],
+    lp: [f32; 8],
+    ap: Vec<Allpass>,
+}
+impl Reverb {
+    fn new(sr: f32) -> Self {
+        let s = sr / 48000.0;
+        let lens = [1557, 1617, 1491, 1422, 1277, 1356, 1188, 1116];
+        let aps = [225, 341, 441, 556];
+        Reverb {
+            lines: lens.iter().map(|&l| vec![0.0; ((l as f32) * 1.7 * s) as usize]).collect(),
+            idx: [0; 8],
+            lp: [0.0; 8],
+            ap: aps
+                .iter()
+                .map(|&l| Allpass { buf: vec![0.0; ((l as f32) * s) as usize], i: 0 })
+                .collect(),
+        }
+    }
+    #[inline]
+    fn run(&mut self, inl: f32, inr: f32) -> (f32, f32) {
+        let mut x = (inl + inr) * 0.5;
+        for a in &mut self.ap {
+            x = a.run(x);
+        }
+        let mut sum = 0.0;
+        for i in 0..8 {
+            let o = self.lines[i][self.idx[i]];
+            self.lp[i] += 0.3 * (o - self.lp[i]);
+            sum += self.lp[i];
+        }
+        let g = 0.91;
+        let mut l = 0.0;
+        let mut r = 0.0;
+        for i in 0..8 {
+            let v = self.lp[i];
+            let input = if i % 2 == 0 { x + inl * 0.2 } else { x + inr * 0.2 };
+            let n = self.lines[i].len();
+            self.lines[i][self.idx[i]] = (v - sum * 0.25) * g + input;
+            self.idx[i] = (self.idx[i] + 1) % n;
+            if i % 2 == 0 { l += v } else { r += v }
+        }
+        (l * 0.3, r * 0.3)
+    }
+}
+
+// ---------------------------------------------------------------- Engine
+
+const VOICES: usize = 40;
+const DRUMS: usize = 24;
+const CHUNK: usize = 32;
+
+pub struct Engine {
+    sr: f32,
+    cfg: Config,
+    focus: usize,
+    voices: Vec<Voice>,
+    drums: Vec<Drum>,
+    mono_stack: Vec<Vec<u8>>,
+    sustain: bool,
+    bend: f32,
+    modw: f32,
+    lfo: [f32; NUM_SOUNDS],
+    age: u64,
+    rng: Rng,
+    delay: Delay,
+    reverb: Reverb,
+    scope: Arc<Scope>,
+    decks: Vec<DeckState>,
+    deck_status: Arc<DeckStatus>,
+    rec: Option<(Arc<Recorder>, crossbeam_channel::Sender<RecEv>)>,
+    /// Taste → (Kanal, Tonhöhe) beim Anschlag, damit Note-Off passt
+    rec_notes: [Option<(u8, u8)>; 128],
+    // Chunk-Puffer
+    dl: [f32; CHUNK],
+    dr: [f32; CHUNK],
+    sdl: [f32; CHUNK],
+    sdr: [f32; CHUNK],
+    srl: [f32; CHUNK],
+    srr: [f32; CHUNK],
+}
+
+impl Engine {
+    pub fn new(sr: f32, cfg: Config, scope: Arc<Scope>) -> Self {
+        Self::with_status(sr, cfg, scope, Arc::new(DeckStatus::new()))
+    }
+
+    pub fn with_status(sr: f32, cfg: Config, scope: Arc<Scope>, deck_status: Arc<DeckStatus>) -> Self {
+        Engine {
+            sr,
+            cfg,
+            focus: 0,
+            voices: (0..VOICES).map(|_| Voice::new()).collect(),
+            drums: vec![Drum::idle(); DRUMS],
+            mono_stack: (0..NUM_SOUNDS).map(|_| Vec::with_capacity(32)).collect(),
+            sustain: false,
+            bend: 0.0,
+            modw: 0.0,
+            lfo: [0.0; NUM_SOUNDS],
+            age: 0,
+            rng: Rng(0x1234_5678),
+            delay: Delay::new(sr),
+            reverb: Reverb::new(sr),
+            scope,
+            decks: (0..NUM_DECKS).map(|_| DeckState::default()).collect(),
+            deck_status,
+            rec: None,
+            rec_notes: [None; 128],
+            dl: [0.0; CHUNK],
+            dr: [0.0; CHUNK],
+            sdl: [0.0; CHUNK],
+            sdr: [0.0; CHUNK],
+            srl: [0.0; CHUNK],
+            srr: [0.0; CHUNK],
+        }
+    }
+
+    pub fn handle(&mut self, c: Cmd) {
+        match c {
+            Cmd::Note { ch, note, vel, on } => {
+                if self.cfg.is_pad(ch, note) {
+                    if on {
+                        let hits: [Option<usize>; 4] = {
+                            let mut it = self.cfg.pads_for(ch, note);
+                            [it.next(), it.next(), it.next(), it.next()]
+                        };
+                        for i in hits.into_iter().flatten() {
+                            self.hit_pad(i, vel as f32 / 127.0);
+                        }
+                    }
+                } else if ch == self.cfg.pad_channel && ch == PAD_CHANNEL {
+                    // unbekanntes Pad auf Drum-Kanal: ignorieren
+                } else if on {
+                    self.note_on(note, vel as f32 / 127.0);
+                } else {
+                    self.note_off(note);
+                }
+            }
+            Cmd::Cc { cc, val, .. } => match cc {
+                1 => self.modw = val as f32 / 127.0,
+                64 => {
+                    self.sustain = val >= 64;
+                    if !self.sustain {
+                        for v in &mut self.voices {
+                            if v.held_by_sustain {
+                                v.held_by_sustain = false;
+                                v.release();
+                            }
+                        }
+                    }
+                }
+                c if (KNOB_BASE_CC..KNOB_BASE_CC + NUM_KNOBS as u8).contains(&c) => {
+                    self.cfg.apply_knob(self.focus, (c - KNOB_BASE_CC) as usize, val);
+                }
+                123 => self.panic(),
+                _ => {}
+            },
+            Cmd::Bend(b) => self.bend = b * 2.0,
+            Cmd::Config(c) => self.cfg = *c,
+            Cmd::Focus(f) => self.focus = f.min(NUM_SOUNDS - 1),
+            Cmd::PadHit(i, v) => self.hit_pad(i, v),
+            Cmd::Panic => self.panic(),
+            Cmd::Mix(m) => match m {
+                MixEv::Rec(s) => self.deck_play(s, !self.decks[s].playing),
+                _ => self.cfg.apply_mix(m),
+            },
+            Cmd::DeckLoad(i, song) => {
+                let d = &mut self.decks[i];
+                d.song = song;
+                d.pos = 0.0;
+                d.playing = false;
+                self.deck_status.playing[i].store(false, Ordering::Relaxed);
+            }
+            Cmd::DeckToggle(i) => self.deck_play(i, !self.decks[i].playing),
+            Cmd::DeckPlay(i, on) => self.deck_play(i, on),
+            Cmd::DeckSeek(i, f) => {
+                if let Some(s) = &self.decks[i].song {
+                    self.decks[i].pos = (f.clamp(0.0, 1.0) as f64) * s.frames() as f64;
+                }
+            }
+        }
+    }
+
+    pub fn attach_recorder(&mut self, r: Arc<Recorder>, tx: crossbeam_channel::Sender<RecEv>) {
+        r.sr.store(self.sr as u32, Ordering::Relaxed);
+        self.rec = Some((r, tx));
+    }
+
+    fn rec_ev(&self, ch: u8, note: u8, vel: u8, on: bool) {
+        if let Some((r, tx)) = &self.rec {
+            let frame = r.written.load(Ordering::Relaxed);
+            let _ = tx.try_send(RecEv { frame, ch, note, vel, on });
+        }
+    }
+
+    fn deck_play(&mut self, i: usize, on: bool) {
+        let d = &mut self.decks[i];
+        if d.song.is_none() {
+            return;
+        }
+        if on {
+            d.gain = 0.0; // sanft einblenden
+        } else {
+            d.pos = 0.0; // Stop = zurück an den Anfang
+        }
+        d.playing = on;
+        self.deck_status.playing[i].store(on, Ordering::Relaxed);
+    }
+
+    fn render_decks(&mut self, n: usize) {
+        let sr = self.sr;
+        for (i, d) in self.decks.iter_mut().enumerate() {
+            if !d.playing {
+                continue;
+            }
+            let Some(song) = d.song.clone() else { continue };
+            let cfg = &self.cfg.decks[i];
+            let step = song.sr as f64 / sr as f64;
+            let frames = song.frames() as f64;
+            let target = if cfg.mute { 0.0 } else { cfg.vol * cfg.vol * 0.9 };
+            let (mut eq, mut filt, mut rev, mut dly) = ([1.0f32; 3], 0.5f32, 0.0f32, 0.0f32);
+            for r in 0..3 {
+                let v = cfg.knob[r];
+                match cfg.fx[r] {
+                    Fx::Filter => filt = v,
+                    Fx::Hall => rev = v * v,
+                    Fx::Echo => dly = v * v,
+                    Fx::Bass => eq[0] = eq_gain(v),
+                    Fx::Mitten => eq[1] = eq_gain(v),
+                    Fx::Hoehen => eq[2] = eq_gain(v),
+                }
+            }
+            let glo = g_of(220.0, sr);
+            let ghi = g_of(3200.0, sr);
+            // DJ-Filter
+            let (fmode, gf) = if filt < 0.47 {
+                let x = filt / 0.47;
+                (1, g_of(80.0 * 250f32.powf(x), sr))
+            } else if filt > 0.53 {
+                let x = (filt - 0.53) / 0.47;
+                (2, g_of(20.0 * 200f32.powf(x), sr))
+            } else {
+                (0, 0.0)
+            };
+            let kf = 1.1;
+            for k in 0..n {
+                if d.pos >= frames {
+                    if cfg.looped {
+                        d.pos = 0.0;
+                    } else {
+                        d.playing = false;
+                        d.pos = 0.0;
+                        break;
+                    }
+                }
+                let p = d.pos.floor() as usize;
+                let fr = (d.pos - p as f64) as f32;
+                let (a0, a1) = song.frame(p);
+                let (b0, b1) = song.frame(p + 1);
+                let mut x = [a0 + (b0 - a0) * fr, a1 + (b1 - a1) * fr];
+                d.pos += step;
+                for c in 0..2 {
+                    let (low, _, _) = d.lo[c].run(x[c], glo, 1.414);
+                    let (_, _, high) = d.hi[c].run(x[c], ghi, 1.414);
+                    let mid = x[c] - low - high;
+                    let mut y = low * eq[0] + mid * eq[1] + high * eq[2];
+                    if fmode != 0 {
+                        let (lp, _, hp) = d.filt[c].run(y, gf, kf);
+                        y = if fmode == 1 { lp } else { hp };
+                    }
+                    x[c] = y;
+                }
+                d.gain += (target - d.gain) * 0.002;
+                let (l, r) = (x[0] * d.gain, x[1] * d.gain);
+                self.dl[k] += l;
+                self.dr[k] += r;
+                self.srl[k] += l * rev;
+                self.srr[k] += r * rev;
+                self.sdl[k] += l * dly;
+                self.sdr[k] += r * dly;
+            }
+            self.deck_status.playing[i].store(d.playing, Ordering::Relaxed);
+            self.deck_status.pos[i].store(d.pos as u64, Ordering::Relaxed);
+        }
+    }
+
+    fn panic(&mut self) {
+        for v in &mut self.voices {
+            v.env = Env::new();
+            v.gate = false;
+        }
+        for d in &mut self.drums {
+            d.active = false;
+        }
+        for s in &mut self.mono_stack {
+            s.clear();
+        }
+    }
+
+    fn hit_pad(&mut self, i: usize, vel: f32) {
+        let Some(p) = self.cfg.pads.get(i).copied() else { return };
+        if p.kind == DrumKind::Off {
+            return;
+        }
+        if p.kind == DrumKind::HatClosed {
+            for d in &mut self.drums {
+                if d.active && d.kind == DrumKind::HatOpen {
+                    d.active = false;
+                }
+            }
+        }
+        // gleiches Pad mit langen Sounds nicht stapeln
+        let slot = self
+            .drums
+            .iter()
+            .position(|d| !d.active)
+            .unwrap_or_else(|| {
+                (0..DRUMS)
+                    .max_by(|&a, &b| self.drums[a].t.partial_cmp(&self.drums[b].t).unwrap())
+                    .unwrap()
+            });
+        let gm = gm_drum(p.kind);
+        self.rec_ev(9, gm, (vel * 127.0).clamp(1.0, 127.0) as u8, true);
+        let dm = 0.25 * 16f32.powf(p.decay);
+        self.drums[slot] = Drum {
+            active: true,
+            pad: i,
+            kind: p.kind,
+            t: 0.0,
+            len: drum_len(p.kind, dm),
+            ratio: 2f32.powf(p.tune / 12.0),
+            dm,
+            amp: (0.3 + 0.7 * vel) * p.level * 1.2 * match p.kind {
+                DrumKind::Impact | DrumKind::Riser | DrumKind::Drop | DrumKind::Rumble => 0.6,
+                _ => 1.0,
+            },
+            rev: p.reverb,
+            dly: p.delay,
+            ph: 0.0,
+            f1: Svf::default(),
+            f2: Svf::default(),
+        };
+        let _ = self.drums[slot].pad;
+    }
+
+    fn note_on(&mut self, note: u8, vel: f32) {
+        let s = self.cfg.keymap[note as usize];
+        if s < 0 {
+            return;
+        }
+        let s = s as usize;
+        self.focus = s;
+        let pitch_i = (note as i32 + self.cfg.sounds[s].octave as i32 * 12).clamp(0, 127) as u8;
+        let ch = sound_channel(s);
+        if let Some((pc, pp)) = self.rec_notes[note as usize].take() {
+            self.rec_ev(pc, pp, 0, false);
+        }
+        self.rec_ev(ch, pitch_i, (vel * 127.0).clamp(1.0, 127.0) as u8, true);
+        self.rec_notes[note as usize] = Some((ch, pitch_i));
+        let snd = &self.cfg.sounds[s];
+        let pitch = note as f32 + snd.octave as f32 * 12.0;
+        self.age += 1;
+        if snd.mono {
+            self.mono_stack[s].retain(|&n| n != note);
+            self.mono_stack[s].push(note);
+            if let Some(v) = self.voices.iter_mut().find(|v| v.sound == s && v.active() && v.gate) {
+                v.input_note = note;
+                v.pitch = pitch;
+                v.vel = vel;
+                v.held_by_sustain = false;
+                return;
+            }
+        }
+        // gleiche Note → gleiche Stimme neu anschlagen
+        let idx = self
+            .voices
+            .iter()
+            .position(|v| v.active() && v.sound == s && v.input_note == note)
+            .or_else(|| self.voices.iter().position(|v| !v.active()))
+            .unwrap_or_else(|| {
+                let released = self.voices.iter().enumerate().filter(|(_, v)| !v.gate).min_by_key(|(_, v)| v.age);
+                match released {
+                    Some((i, _)) => i,
+                    None => self.voices.iter().enumerate().min_by_key(|(_, v)| v.age).unwrap().0,
+                }
+            });
+        let v = &mut self.voices[idx];
+        let was_active = v.active() && v.sound == s;
+        let glide = snd.params[GLIDE] > 0.01;
+        v.sound = s;
+        v.input_note = note;
+        v.pitch = pitch;
+        if !(was_active && glide) {
+            v.freq = midi_hz(pitch);
+        }
+        if !was_active {
+            v.fl = Svf::default();
+            v.fr = Svf::default();
+            v.env.level = 0.0;
+            v.fenv.level = 0.0;
+        }
+        v.vel = vel;
+        v.gate = true;
+        v.held_by_sustain = false;
+        v.age = self.age;
+        v.env.stage = Stage::Attack;
+        v.fenv.stage = Stage::Attack;
+    }
+
+    fn note_off(&mut self, note: u8) {
+        if let Some((pc, pp)) = self.rec_notes[note as usize].take() {
+            self.rec_ev(pc, pp, 0, false);
+        }
+        // Mono-Sounds: zurück zur vorherigen gehaltenen Taste
+        for s in 0..NUM_SOUNDS {
+            if !self.cfg.sounds[s].mono {
+                continue;
+            }
+            let st = &mut self.mono_stack[s];
+            let was_top = st.last() == Some(&note);
+            st.retain(|&n| n != note);
+            if was_top {
+                if let Some(&prev) = st.last() {
+                    let oct = self.cfg.sounds[s].octave as f32 * 12.0;
+                    if let Some(v) = self.voices.iter_mut().find(|v| v.sound == s && v.gate && v.input_note == note) {
+                        v.input_note = prev;
+                        v.pitch = prev as f32 + oct;
+                    }
+                    return;
+                }
+            }
+        }
+        let sus = self.sustain;
+        for v in &mut self.voices {
+            if v.gate && v.input_note == note {
+                if sus {
+                    v.held_by_sustain = true;
+                } else {
+                    v.release();
+                }
+            }
+        }
+    }
+
+    fn render_chunk(&mut self, n: usize) {
+        let sr = self.sr;
+        for b in [&mut self.dl, &mut self.dr, &mut self.sdl, &mut self.sdr, &mut self.srl, &mut self.srr] {
+            b[..n].fill(0.0);
+        }
+        // LFOs
+        let mut lfo = [0.0f32; NUM_SOUNDS];
+        for s in 0..NUM_SOUNDS {
+            let rate = lfo_hz(self.cfg.sounds[s].params[LFO_RATE]);
+            self.lfo[s] = (self.lfo[s] + rate * n as f32 / sr) % 1.0;
+            lfo[s] = (TAU * self.lfo[s]).sin();
+        }
+        let bend = self.bend;
+        let modw = self.modw;
+        for v in self.voices.iter_mut() {
+            if !v.active() {
+                continue;
+            }
+            let snd = &self.cfg.sounds[v.sound];
+            let p = &snd.params;
+            let l = lfo[v.sound];
+            // Glide
+            let target = midi_hz(v.pitch + bend);
+            let gt = p[GLIDE] * p[GLIDE];
+            if gt > 0.001 {
+                let c = (-(n as f32) / (gt * sr * 0.3)).exp();
+                v.freq = target + (v.freq - target) * c;
+            } else {
+                v.freq = target;
+            }
+            let vib = (p[LFO_PITCH] * p[LFO_PITCH] * 100.0 + modw * 25.0) * l;
+            let f = v.freq * 2f32.powf(vib / 1200.0);
+            let det = p[DETUNE] * p[DETUNE] * 50.0;
+            let r = 2f32.powf(det / 1200.0);
+            let semi2 = osc2_semis(p[OSC2_SEMI]);
+            let inc = [
+                f / r / sr,
+                f * r / sr,
+                f * 2f32.powf(semi2 / 12.0) * 2f32.powf(det * 0.3 / 1200.0) / sr,
+                f * 0.5 / sr,
+            ];
+            let ainc = 1.0 / (time_s(p[ATTACK]) * sr);
+            let dcoef = coef(time_s(p[DECAY]), sr);
+            let sus = p[SUSTAIN];
+            let rcoef = coef(time_s(p[RELEASE]), sr);
+            let fainc = 1.0 / (time_s(p[F_ATTACK]) * sr);
+            let fdcoef = coef(time_s(p[F_DECAY]), sr);
+            // Filter-Cutoff (pro Chunk)
+            let oct = p[CUTOFF] * 1000f32.log2()
+                + (p[ENV_AMT] - 0.5) * 2.0 * 7.0 * v.fenv.level
+                + l * (p[LFO_CUT] * 3.0 + modw * 1.5)
+                + (v.pitch - 60.0) / 12.0 * 0.3
+                + v.vel * 0.5;
+            let g = g_of(20.0 * 2f32.powf(oct), sr);
+            let k = 2.0 - 1.95 * p[RESO];
+            let drive = 1.0 + p[DRIVE] * 6.0;
+            let dcomp = 0.8 / drive.sqrt();
+            let mix2 = p[OSC2_MIX];
+            let m1 = 1.0 - mix2 * 0.5;
+            let sub = p[SUB];
+            let noise = p[NOISE] * p[NOISE];
+            let w = p[WIDTH];
+            let wa = 0.5 + 0.5 * w;
+            let wb = 0.5 - 0.5 * w;
+            let vol = (1.4 * p[VOLUME]).powi(2) * (0.35 + 0.65 * v.vel) * 0.9;
+            let (sd, srv) = (p[DELAY] * p[DELAY], p[REVERB] * p[REVERB]);
+            let (w1, w2) = (snd.wave1, snd.wave2);
+            for i in 0..n {
+                let a = osc(w1, v.ph[0], inc[0]);
+                let b = osc(w1, v.ph[1], inc[1]);
+                let o2 = osc(w2, v.ph[2], inc[2]);
+                let s = (TAU * v.ph[3]).sin();
+                for j in 0..4 {
+                    adv(&mut v.ph[j], inc[j]);
+                }
+                let base = o2 * mix2 + s * sub + self.rng.next() * noise;
+                let xl = (a * wa + b * wb) * m1 + base;
+                let xr = (a * wb + b * wa) * m1 + base;
+                let xl = (xl * 0.5 * drive).tanh() * dcomp;
+                let xr = (xr * 0.5 * drive).tanh() * dcomp;
+                let (yl, _, _) = v.fl.run(xl, g, k);
+                let (yr, _, _) = v.fr.run(xr, g, k);
+                v.env.step(ainc, dcoef, sus, rcoef);
+                v.fenv.step(fainc, fdcoef, 0.0, rcoef);
+                let e = v.env.level * vol;
+                let (ol, or) = (yl * e, yr * e);
+                self.dl[i] += ol;
+                self.dr[i] += or;
+                self.sdl[i] += ol * sd;
+                self.sdr[i] += or * sd;
+                self.srl[i] += ol * srv;
+                self.srr[i] += or * srv;
+            }
+        }
+        // Drums
+        for d in self.drums.iter_mut() {
+            if !d.active {
+                continue;
+            }
+            let (rv, dy) = (d.rev * d.rev, d.dly * d.dly);
+            for i in 0..n {
+                if !d.active {
+                    break;
+                }
+                let s = d.sample(sr, &mut self.rng);
+                self.dl[i] += s;
+                self.dr[i] += s;
+                self.srl[i] += s * rv;
+                self.srr[i] += s * rv;
+                self.sdl[i] += s * dy;
+                self.sdr[i] += s * dy;
+            }
+        }
+    }
+
+    /// Füllt einen interleaved Puffer.
+    pub fn render(&mut self, out: &mut [f32], channels: usize) {
+        let frames = out.len() / channels;
+        let master = self.cfg.master * self.cfg.master * 1.5;
+        let mut f = 0;
+        while f < frames {
+            let n = CHUNK.min(frames - f);
+            self.render_chunk(n);
+            self.render_decks(n);
+            for i in 0..n {
+                let (del_l, del_r) = self.delay.run(self.sdl[i], self.sdr[i]);
+                let (rl, rr) = self.reverb.run(self.srl[i] + del_l * 0.3, self.srr[i] + del_r * 0.3);
+                let l = ((self.dl[i] + del_l + rl) * master).tanh();
+                let r = ((self.dr[i] + del_r + rr) * master).tanh();
+                let fr = &mut out[(f + i) * channels..(f + i + 1) * channels];
+                if channels == 1 {
+                    fr[0] = (l + r) * 0.5;
+                } else {
+                    fr[0] = l;
+                    fr[1] = r;
+                    for x in fr.iter_mut().skip(2) {
+                        *x = 0.0;
+                    }
+                }
+                if let Some((rc, _)) = &self.rec {
+                    rc.push(l, r);
+                }
+                let p = self.scope.pos.load(Ordering::Relaxed);
+                self.scope.buf[p].store(((l + r) * 0.5).to_bits(), Ordering::Relaxed);
+                self.scope.pos.store((p + 1) % SCOPE_LEN, Ordering::Relaxed);
+            }
+            f += n;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(e: &mut Engine, secs: f32) -> (f32, f32) {
+        let mut buf = vec![0.0f32; 512 * 2];
+        let (mut peak, mut sum, mut n) = (0.0f32, 0.0f32, 0.0f32);
+        for _ in 0..(secs * 48000.0 / 512.0) as usize {
+            e.render(&mut buf, 2);
+            for &x in &buf {
+                assert!(x.is_finite(), "NaN/inf");
+                peak = peak.max(x.abs());
+                sum += x * x;
+                n += 1.0;
+            }
+        }
+        (peak, (sum / n).sqrt())
+    }
+
+    #[test]
+    fn presets_and_pads_sound() {
+        for p in factory_presets() {
+            let mut cfg = Config::default();
+            cfg.sounds[0] = p.clone();
+            cfg.keymap = vec![0; 128];
+            let mut e = Engine::new(48000.0, cfg, Arc::new(Scope::new()));
+            for n in [50u8, 57, 62] {
+                e.handle(Cmd::Note { ch: 0, note: n, vel: 110, on: true });
+            }
+            let (pk, rms) = run(&mut e, 1.5);
+            for n in [50u8, 57, 62] {
+                e.handle(Cmd::Note { ch: 0, note: n, vel: 0, on: false });
+            }
+            run(&mut e, 0.5);
+            println!("{:12} peak {:.2} rms {:.3}", p.name, pk, rms);
+            assert!(rms > 0.01, "{} zu leise", p.name);
+        }
+        for k in DrumKind::ALL {
+            if k == DrumKind::Off { continue; }
+            let mut cfg = Config::default();
+            cfg.pads[0] = Pad::new(k);
+            let mut e = Engine::new(48000.0, cfg, Arc::new(Scope::new()));
+            e.handle(Cmd::Note { ch: PAD_CHANNEL, note: 36, vel: 110, on: true });
+            let (pk, rms) = run(&mut e, 3.0);
+            println!("{:12} peak {:.2} rms {:.3}", k.name(), pk, rms);
+            assert!(pk > 0.05, "{} zu leise", k.name());
+        }
+    }
+}
+
+#[cfg(test)]
+mod deck_tests {
+    use super::*;
+    #[test]
+    fn deck_plays_files() {
+        let Ok(list) = std::env::var("CINESYNTH_TEST_SONGS") else { return };
+        for f in list.split(':') {
+            let s = crate::song::load(std::path::Path::new(f)).expect(f);
+            println!("{f}: {:.2}s @ {} Hz", s.seconds(), s.sr);
+            let mut cfg = Config::default();
+            cfg.decks[0].knob = [0.3, 0.0, 0.3]; // Hall, Echo, Filter dumpf
+            let mut e = Engine::new(48000.0, cfg, Arc::new(Scope::new()));
+            e.handle(Cmd::DeckLoad(0, Some(Arc::new(s))));
+            e.handle(Cmd::DeckToggle(0));
+            let mut buf = vec![0.0f32; 1024];
+            let mut peak = 0.0f32;
+            for _ in 0..50 {
+                e.render(&mut buf, 2);
+                for &x in &buf { assert!(x.is_finite()); peak = peak.max(x.abs()); }
+            }
+            println!("  peak {peak:.3} playing={}", e.decks[0].playing);
+            assert!(peak > 0.01);
+        }
+    }
+}
+
+#[cfg(test)]
+mod rec_tests {
+    use super::*;
+    #[test]
+    fn engine_records_take() {
+        let r = Arc::new(Recorder::new());
+        let (tx, rx) = crossbeam_channel::bounded(1000);
+        let mut e = Engine::new(48000.0, Config::default(), Arc::new(Scope::new()));
+        e.attach_recorder(r.clone(), tx);
+        let mut buf = vec![0.0f32; 512];
+        let mut run = |e: &mut Engine, n: usize| for _ in 0..n { e.render(&mut buf, 2); };
+        run(&mut e, 50); // Stille vorne (wird abgeschnitten)
+        e.handle(Cmd::Note { ch: 0, note: 62, vel: 100, on: true });   // Dark Pad
+        e.handle(Cmd::Note { ch: 0, note: 50, vel: 100, on: true });   // Rumble Bass
+        e.handle(Cmd::PadHit(0, 0.9));
+        run(&mut e, 100);
+        e.handle(Cmd::Note { ch: 0, note: 62, vel: 0, on: false });
+        e.handle(Cmd::Note { ch: 0, note: 50, vel: 0, on: false });
+        run(&mut e, 200);
+        let evs: Vec<RecEv> = rx.try_iter().collect();
+        println!("events {:?}", evs);
+        assert_eq!(evs.iter().filter(|x| x.on).count(), 3);
+        let names: [String; 16] = std::array::from_fn(|i| format!("ch{i}"));
+        let t = crate::rec::save(&r, &evs, &names).unwrap();
+        println!("take {:?} {:.2}s notes {}", t.wav, t.seconds, t.notes);
+        assert!(t.seconds > 0.8 && t.seconds < 4.0);
+        std::env::var("KEEP_TAKE").is_err().then(|| { let _ = std::fs::remove_file(&t.wav); if let Some(m) = &t.mid { let _ = std::fs::remove_file(m); } });
+        if let Some(m) = &t.mid { println!("MID {}", m.display()); }
+    }
+}

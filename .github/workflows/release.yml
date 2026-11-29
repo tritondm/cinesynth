@@ -1,6 +1,7 @@
 # Builds the Windows ZIP and the Arch Linux package.
 # - push a tag like v0.2.1  → builds both and attaches them to a GitHub release
-# - "Run workflow" by hand  → builds both, downloadable under the run's artifacts
+# - "Run workflow" by hand  → builds both (downloadable under the run's artifacts)
+#                             and refreshes the pacman repository from that build
 name: release
 
 on:
@@ -70,7 +71,7 @@ jobs:
   # Users add:  [cinesynth]  Server = https://github.com/tritondm/cinesynth/releases/download/repo
   # Needs the secrets GPG_PRIVATE_KEY (armored secret key) and, if the key has one, GPG_PASSPHRASE.
   pacman-repo:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [arch]
     runs-on: ubuntu-latest
     container: archlinux:base-devel
@@ -103,7 +104,15 @@ jobs:
         if: steps.key.outputs.ok == 'true'
         run: |
           export GNUPGHOME="$(mktemp -d)"
-          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          if ! printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import; then
+            echo "::error::GPG_PRIVATE_KEY could not be imported. It must be the whole output of gpg --armor --export-secret-keys."
+            exit 1
+          fi
+          if ! echo test | gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" --clearsign >/dev/null; then
+            echo "::error::Signing failed. If the key has a passphrase, set the secret GPG_PASSPHRASE (or check that it is correct)."
+            exit 1
+          fi
+          ls -la repo
           packaging/pacman-repo/build-repo.sh repo
       - name: Publish to release "repo"
         if: steps.key.outputs.ok == 'true'

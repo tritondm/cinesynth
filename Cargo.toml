@@ -1,6 +1,6 @@
 [package]
 name = "cinesynth"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Synth, drum machine and song mixer for the Akai MPK Mini MK3 and Akai MIDImix"
 repository = "https://github.com/tritondm/cinesynth"

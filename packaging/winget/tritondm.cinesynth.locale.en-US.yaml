@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: tritondm.cinesynth
+PackageVersion: 0.2.1
+PackageLocale: en-US
+Publisher: tritondm
+PublisherUrl: https://github.com/tritondm
+PackageName: cinesynth
+PackageUrl: https://github.com/tritondm/cinesynth
+License: MIT
+LicenseUrl: https://github.com/tritondm/cinesynth/blob/main/LICENSE
+ShortDescription: Synth, drum machine and song mixer for the Akai MPK Mini MK3 and Akai MIDImix
+Description: |-
+  A simple synthesizer, drum machine and song mixer. It draws the connected controller on screen.
+  Press EDIT, touch a key, pad or knob on the hardware, and pick a sound for it.
+Moniker: cinesynth
+Tags:
+  - synth
+  - midi
+  - music
+  - akai
+  - drum-machine
+ReleaseNotesUrl: https://github.com/tritondm/cinesynth/releases/tag/v0.2.1
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

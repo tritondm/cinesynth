@@ -316,8 +316,14 @@ Launcher-Eintrag: `~/.local/share/applications/cinesynth.desktop`.
   `rustup target add x86_64-pc-windows-gnu && cargo check --target x86_64-pc-windows-gnu`.
   `#![windows_subsystem = "windows"]` verhindert das Konsolenfenster.
 - **Release:** Version in `Cargo.toml` und `PKGBUILD` erhöhen, `cargo update -p cinesynth`,
-  committen, dann `git tag v0.2.0 && git push --tags`. Der Workflow `release.yml` baut beides
+  committen, dann `git tag v0.2.1 && git push --tags`. Der Workflow `release.yml` baut beides
   und hängt `cinesynth-…-windows-x86_64.zip` und `cinesynth-…-x86_64.pkg.tar.zst` an das Release.
+- **AUR:** `packaging/aur/PKGBUILD` ist die Version fürs AUR (nur Release-Archiv). Nach einem
+  Release: `pkgver` anpassen, `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, beides ins
+  AUR-Repo `ssh://aur@aur.archlinux.org/cinesynth.git` committen und pushen.
+- **winget:** `packaging/winget/` enthält die drei Manifeste (Kennung `tritondm.cinesynth`, ZIP mit
+  portabler exe). Eingereicht wird per Pull Request an `microsoft/winget-pkgs`, am einfachsten mit
+  `komac new` bzw. für neue Versionen `komac update tritondm.cinesynth --version X --urls <zip-url> --submit`.
 
 **Lizenzen der Bibliotheken:** `THIRD_PARTY_LICENSES` wird mit
 `cargo install cargo-about --features cli && cargo about generate about.hbs -o THIRD_PARTY_LICENSES`

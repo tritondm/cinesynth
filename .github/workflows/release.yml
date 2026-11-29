@@ -1,5 +1,5 @@
 # Builds the Windows ZIP and the Arch Linux package.
-# - push a tag like v0.2.0  → builds both and attaches them to a GitHub release
+# - push a tag like v0.2.1  → builds both and attaches them to a GitHub release
 # - "Run workflow" by hand  → builds both, downloadable under the run's artifacts
 name: release
 

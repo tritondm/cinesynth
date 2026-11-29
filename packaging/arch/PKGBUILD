@@ -2,7 +2,7 @@
 #   Release:     makepkg -si
 #   Local build: CINESYNTH_SRC=/path/to/cinesynth makepkg -si
 pkgname=cinesynth
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="Synth, drum machine and song mixer for the Akai MPK Mini MK3 and Akai MIDImix"
 arch=('x86_64')

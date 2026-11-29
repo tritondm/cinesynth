@@ -1,0 +1,45 @@
+# Maintainer: tritondm <4564187+tritondm@users.noreply.github.com>
+# This is the PKGBUILD that goes to the AUR (aur.archlinux.org/cinesynth.git).
+# After a new release: bump pkgver, run `updpkgsums` and `makepkg --printsrcinfo > .SRCINFO`.
+pkgname=cinesynth
+pkgver=0.2.1
+pkgrel=1
+pkgdesc="Synth, drum machine and song mixer for the Akai MPK Mini MK3 and Akai MIDImix"
+arch=('x86_64' 'aarch64')
+url="https://github.com/tritondm/cinesynth"
+license=('MIT')
+depends=('alsa-lib' 'gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'hicolor-icon-theme')
+optdepends=('ttf-jetbrains-mono-nerd: the font the UI is designed for')
+makedepends=('cargo')
+options=('!lto')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/cinesynth -t "$pkgdir/usr/bin"
+  install -Dm644 packaging/cinesynth.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 packaging/cinesynth.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  install -Dm644 README.md README.de.md -t "$pkgdir/usr/share/doc/$pkgname"
+  install -Dm644 LICENSE THIRD_PARTY_LICENSES -t "$pkgdir/usr/share/licenses/$pkgname"
+}

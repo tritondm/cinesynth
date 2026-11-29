@@ -1,4 +1,5 @@
 //! Datenmodell: Sounds (Synth-Patches), Pads (Drums/FX), Knob-Zuordnung, Config.
+use crate::lang::{en, l};
 use serde::{Deserialize, Serialize};
 
 pub const NUM_SOUNDS: usize = 8;
@@ -50,46 +51,80 @@ impl Group {
     pub const ALL: [Group; 5] = [Group::Osc, Group::Filter, Group::Amp, Group::Mod, Group::Fx];
     pub fn name(self) -> &'static str {
         match self {
-            Group::Osc => "OSZILLATOR",
-            Group::Filter => "FILTER",
-            Group::Amp => "LAUTSTÄRKE",
-            Group::Mod => "BEWEGUNG",
-            Group::Fx => "EFFEKTE",
+            Group::Osc => l("KLANG-QUELLE", "SOUND SOURCE"),
+            Group::Filter => l("HELL / DUNKEL", "BRIGHT / DARK"),
+            Group::Amp => l("LAUTSTÄRKE-VERLAUF", "VOLUME SHAPE"),
+            Group::Mod => l("BEWEGUNG", "MOVEMENT"),
+            Group::Fx => l("RAUM & ECHO", "SPACE & ECHO"),
         }
     }
 }
 
 pub struct ParamInfo {
-    pub name: &'static str,
+    /// Name in Alltagssprache (steht am Regler), Deutsch / Englisch
+    pub name_de: &'static str,
+    pub name_en: &'static str,
+    /// Fachbegriff (steht in der Hilfe)
+    pub tech: &'static str,
+    /// Ein Satz: was passiert, wenn man dreht
+    pub help_de: &'static str,
+    pub help_en: &'static str,
     pub default: f32,
     pub group: Group,
 }
 
+impl ParamInfo {
+    pub fn name(&self) -> &'static str {
+        if en() { self.name_en } else { self.name_de }
+    }
+    pub fn help(&self) -> &'static str {
+        if en() { self.help_en } else { self.help_de }
+    }
+}
+
+const fn pi(n: (&'static str, &'static str), tech: &'static str, h: (&'static str, &'static str), default: f32, group: Group) -> ParamInfo {
+    ParamInfo { name_de: n.0, name_en: n.1, tech, help_de: h.0, help_en: h.1, default, group }
+}
+
 pub const PARAMS: [ParamInfo; NP] = [
-    ParamInfo { name: "Osc 2", default: 0.5, group: Group::Osc },
-    ParamInfo { name: "Osc 2 Ton", default: 0.5, group: Group::Osc },
-    ParamInfo { name: "Detune", default: 0.3, group: Group::Osc },
-    ParamInfo { name: "Sub", default: 0.0, group: Group::Osc },
-    ParamInfo { name: "Rauschen", default: 0.0, group: Group::Osc },
-    ParamInfo { name: "Breite", default: 0.5, group: Group::Osc },
-    ParamInfo { name: "Cutoff", default: 0.6, group: Group::Filter },
-    ParamInfo { name: "Resonanz", default: 0.2, group: Group::Filter },
-    ParamInfo { name: "Drive", default: 0.1, group: Group::Filter },
-    ParamInfo { name: "Env Menge", default: 0.6, group: Group::Filter },
-    ParamInfo { name: "F Attack", default: 0.0, group: Group::Filter },
-    ParamInfo { name: "F Decay", default: 0.4, group: Group::Filter },
-    ParamInfo { name: "Attack", default: 0.05, group: Group::Amp },
-    ParamInfo { name: "Decay", default: 0.45, group: Group::Amp },
-    ParamInfo { name: "Sustain", default: 0.7, group: Group::Amp },
-    ParamInfo { name: "Release", default: 0.4, group: Group::Amp },
-    ParamInfo { name: "LFO Tempo", default: 0.4, group: Group::Mod },
-    ParamInfo { name: "LFO→Filter", default: 0.0, group: Group::Mod },
-    ParamInfo { name: "Vibrato", default: 0.0, group: Group::Mod },
-    ParamInfo { name: "Glide", default: 0.0, group: Group::Mod },
-    ParamInfo { name: "Delay", default: 0.15, group: Group::Fx },
-    ParamInfo { name: "Hall", default: 0.25, group: Group::Fx },
-    ParamInfo { name: "Volume", default: 0.7, group: Group::Fx },
+    pi(("2. Stimme", "2nd Voice"), "Osc 2 Mix", ("Mischt eine zweite Klangquelle dazu – der Sound wird voller.", "Mixes in a second sound source – the sound gets fuller."), 0.5, Group::Osc),
+    pi(("2. Höhe", "2nd Pitch"), "Osc 2 Semitones", ("Wie hoch die 2. Stimme klingt. +12 = eine Oktave höher, +7 = Quinte (klingt mächtig).", "How high the 2nd voice sounds. +12 = one octave up, +7 = a fifth (sounds huge)."), 0.5, Group::Osc),
+    pi(("Schwebung", "Shimmer"), "Detune", ("Verstimmt zwei Stimmen leicht gegeneinander – klingt breiter und lebendiger.", "Slightly detunes two voices against each other – sounds wider and more alive."), 0.3, Group::Osc),
+    pi(("Tiefe", "Depth"), "Sub Oscillator", ("Fügt einen Ton eine Oktave tiefer dazu – mehr Bass, mehr Druck.", "Adds a tone one octave lower – more bass, more punch."), 0.0, Group::Osc),
+    pi(("Rauschen", "Noise"), "Noise", ("Mischt Rauschen dazu – wie Wind oder Luft im Klang.", "Mixes in noise – like wind or air in the sound."), 0.0, Group::Osc),
+    pi(("Breite", "Width"), "Stereo Width", ("Links = Mitte (mono), rechts = breit über beide Lautsprecher.", "Left = centre (mono), right = wide across both speakers."), 0.5, Group::Osc),
+    pi(("Helligkeit", "Brightness"), "Cutoff (Filter)", ("Der wichtigste Regler: links = dumpf und dunkel, rechts = hell und scharf.", "The most important knob: left = muffled and dark, right = bright and sharp."), 0.6, Group::Filter),
+    pi(("Schärfe", "Edge"), "Resonance", ("Betont die Kante der Helligkeit – viel davon pfeift und quietscht (Acid-Sound).", "Emphasises the edge of the brightness – a lot of it whistles and squeaks (acid sound)."), 0.2, Group::Filter),
+    pi(("Dreck", "Dirt"), "Drive / Distortion", ("Macht den Klang rauer und dreckiger.", "Makes the sound rougher and dirtier."), 0.1, Group::Filter),
+    pi(("Wah", "Wah"), "Filter Envelope Amount", ("Wie stark der Klang beim Anschlag hell aufgeht und wieder dunkler wird.", "How much the sound opens up bright when you hit a key, then gets darker again."), 0.6, Group::Filter),
+    pi(("Wah-Start", "Wah Start"), "Filter Attack", ("Wie langsam das Wah aufgeht. Rechts = langsames Aufblühen.", "How slowly the wah opens. Right = slow bloom."), 0.0, Group::Filter),
+    pi(("Wah-Länge", "Wah Length"), "Filter Decay", ("Wie lange das Wah dauert. Links = kurzer „Plopp“, rechts = langes Schließen.", "How long the wah lasts. Left = short \"plop\", right = long close."), 0.4, Group::Filter),
+    pi(("Einblenden", "Fade In"), "Attack", ("Wie schnell der Ton da ist. Links = sofort, rechts = langsam anschwellen (Flächen).", "How fast the tone arrives. Left = instantly, right = slow swell (pads)."), 0.05, Group::Amp),
+    pi(("Abklingen", "Fade Down"), "Decay", ("Wie schnell der Ton nach dem Anschlag leiser wird.", "How fast the tone gets quieter after you hit the key."), 0.45, Group::Amp),
+    pi(("Halten", "Hold"), "Sustain", ("Wie laut der Ton bleibt, solange du die Taste hältst. Links = Ton verklingt von selbst.", "How loud the tone stays while you hold the key. Left = tone fades on its own."), 0.7, Group::Amp),
+    pi(("Ausklingen", "Fade Out"), "Release", ("Wie lange der Ton nach dem Loslassen nachklingt.", "How long the tone rings on after you let go."), 0.4, Group::Amp),
+    pi(("Wabbel-Tempo", "Wobble Speed"), "LFO Rate", ("Wie schnell sich „Wabbeln“ und „Vibrato“ bewegen.", "How fast \"Wobble\" and \"Vibrato\" move."), 0.4, Group::Mod),
+    pi(("Wabbeln", "Wobble"), "LFO → Filter", ("Lässt die Helligkeit von selbst auf und ab gehen – der Klang atmet.", "Makes the brightness go up and down by itself – the sound breathes."), 0.0, Group::Mod),
+    pi(("Vibrato", "Vibrato"), "LFO → Pitch", ("Lässt den Ton leicht zittern, wie bei einer Geige.", "Makes the tone tremble slightly, like a violin."), 0.0, Group::Mod),
+    pi(("Gleiten", "Glide"), "Glide / Portamento", ("Bei Mono: der Ton rutscht von einer Taste zur nächsten.", "In mono: the tone slides from one key to the next."), 0.0, Group::Mod),
+    pi(("Echo", "Echo"), "Delay", ("Wiederholt den Ton im Takt – tock … tock … tock.", "Repeats the tone in time – tock … tock … tock."), 0.15, Group::Fx),
+    pi(("Hall", "Reverb"), "Reverb", ("Stellt den Klang in einen großen Raum – filmisch und weit.", "Puts the sound in a big room – cinematic and wide."), 0.25, Group::Fx),
+    pi(("Lautstärke", "Volume"), "Volume", ("Wie laut dieser Sound im Vergleich zu den anderen ist.", "How loud this sound is compared to the others."), 0.7, Group::Fx),
 ];
+
+/// Lautstärke-Regler 0..1 → Verstärkung, wie ein Mischpult-Fader (Audio-Kurve x³):
+/// 0 = aus, 0.25 ≈ −30 dB, 0.5 ≈ −12 dB, 0.79 = 0 dB, 1 = +6 dB.
+/// Gleichmäßig über den ganzen Weg, statt dass alles im unteren Bereich passiert.
+pub fn vol_gain(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    2.0 * x * x * x
+}
+
+/// Anzeige eines Lautstärke-Reglers in dB (für Tooltips)
+pub fn vol_db_text(x: f32) -> String {
+    let g = vol_gain(x);
+    if g < 1e-4 { "−∞ dB".into() } else { format!("{:+.1} dB", 20.0 * g.log10()) }
+}
 
 /// Zeit-Mapping 0..1 → Sekunden (1 ms .. 12 s, kubisch).
 pub fn time_s(x: f32) -> f32 {
@@ -121,6 +156,7 @@ pub fn display(idx: usize, v: f32) -> String {
         }
         LFO_RATE => format!("{:.2} Hz", lfo_hz(v)),
         GLIDE => format!("{:.0} ms", v * v * 1000.0),
+        VOLUME => vol_db_text(v),
         _ => format!("{:.0}%", v * 100.0),
     }
 }
@@ -139,11 +175,35 @@ impl Wave {
     pub const ALL: [Wave; 4] = [Wave::Saw, Wave::Square, Wave::Triangle, Wave::Sine];
     pub fn name(self) -> &'static str {
         match self {
-            Wave::Saw => "Säge",
-            Wave::Square => "Rechteck",
-            Wave::Triangle => "Dreieck",
-            Wave::Sine => "Sinus",
+            Wave::Saw => l("Säge", "Saw"),
+            Wave::Square => l("Rechteck", "Square"),
+            Wave::Triangle => l("Dreieck", "Triangle"),
+            Wave::Sine => l("Sinus", "Sine"),
         }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            Wave::Saw => l("Säge: hell, scharf, voll – gut für Bässe und Flächen", "Saw: bright, sharp, full – good for basses and pads"),
+            Wave::Square => l("Rechteck: hohl, wie ein alter Videospiel-Sound", "Square: hollow, like an old video game sound"),
+            Wave::Triangle => l("Dreieck: sanft, wie eine Flöte", "Triangle: soft, like a flute"),
+            Wave::Sine => l("Sinus: ganz rund und weich – reiner Ton, toller Sub-Bass", "Sine: completely round and soft – pure tone, great sub bass"),
+        }
+    }
+}
+
+/// Kurze Beschreibung der Werks-Sounds (für Einsteiger).
+pub fn preset_hint(name: &str) -> &'static str {
+    match name {
+        "Dark Pad" => l("Weiche, dunkle Fläche. Tasten lange halten – ideal für Akkorde.", "Soft, dark pad. Hold the keys long – ideal for chords."),
+        "Rumble Bass" => l("Tiefer, brummender Bass. Mit der linken Hand einzelne Töne spielen.", "Deep, rumbling bass. Play single notes with your left hand."),
+        "Acid Bass" => l("Quietschender Techno-Bass. Kurze Töne spielen und an „Helligkeit“ drehen!", "Squelchy techno bass. Play short notes and turn \"Brightness\"!"),
+        "Sub Bass" => l("Ganz tiefer, runder Bass – spürt man mehr, als man hört.", "Very deep, round bass – you feel it more than you hear it."),
+        "Pluck Arp" => l("Kurzer „Zupf“-Klang mit Echo. Schnelle Töne nacheinander klingen super.", "Short plucked sound with echo. Fast notes one after another sound great."),
+        "Glass Lead" => l("Klarer, glasiger Melodie-Sound. Für die rechte Hand.", "Clear, glassy melody sound. For your right hand."),
+        "Strings" => l("Streicher wie im Film. Langsam spielen, Töne halten.", "Strings like in a film. Play slowly, hold the notes."),
+        "Drone" => l("Dunkler Dauerton, der sich bewegt. Eine Taste halten reicht.", "Dark, moving drone. Holding one key is enough."),
+        "Init" => l("Leerer Grund-Sound zum Selberbauen.", "Blank basic sound to build your own."),
+        _ => l("Dein eigener Sound.", "Your own sound."),
     }
 }
 
@@ -281,8 +341,8 @@ impl DrumKind {
             DrumKind::Rumble => "Rumble",
             DrumKind::Snare => "Snare",
             DrumKind::Clap => "Clap",
-            DrumKind::HatClosed => "Hat zu",
-            DrumKind::HatOpen => "Hat offen",
+            DrumKind::HatClosed => l("Hat zu", "Hat closed"),
+            DrumKind::HatOpen => l("Hat offen", "Hat open"),
             DrumKind::Crash => "Crash",
             DrumKind::Tom => "Tom",
             DrumKind::Rim => "Rim",
@@ -291,7 +351,26 @@ impl DrumKind {
             DrumKind::Riser => "Riser",
             DrumKind::Drop => "Drop",
             DrumKind::Zap => "Zap",
-            DrumKind::Off => "— aus —",
+            DrumKind::Off => l("— aus —", "— off —"),
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            DrumKind::Kick => l("Der tiefe „Bumm“ – bei Techno auf jeden Schlag", "The deep \"boom\" – on every beat in techno"),
+            DrumKind::Rumble => l("Tiefes Grollen mit viel Hall – filmisch", "Deep rumble with lots of reverb – cinematic"),
+            DrumKind::Snare => l("Der „Tschak“ – meist auf Schlag 2 und 4", "The \"crack\" – usually on beats 2 and 4"),
+            DrumKind::Clap => l("Klatschen – wie die Snare, nur heller", "Clapping – like the snare, only brighter"),
+            DrumKind::HatClosed => l("Kurzes „Ts“ – hält den Rhythmus am Laufen", "Short \"ts\" – keeps the rhythm going"),
+            DrumKind::HatOpen => l("Langes „Tssss“ – klassisch zwischen den Kicks", "Long \"tssss\" – classic between the kicks"),
+            DrumKind::Crash => l("Becken – für einen großen Moment", "Cymbal – for a big moment"),
+            DrumKind::Tom => l("Trommel – für Übergänge und Wirbel", "Drum – for transitions and rolls"),
+            DrumKind::Rim => l("Heller „Klock“ – Holz-Klang", "Bright \"clock\" – wooden sound"),
+            DrumKind::Shaker => l("Rassel – leise und schnell spielen", "Shaker – play quiet and fast"),
+            DrumKind::Impact => l("Riesiger Film-Schlag mit tiefem Abfall", "Huge film hit with a deep drop"),
+            DrumKind::Riser => l("Rauschen, das ansteigt – kündigt etwas an", "Rising noise – announces something"),
+            DrumKind::Drop => l("Rauschen, das abfällt – nach dem großen Moment", "Falling noise – after the big moment"),
+            DrumKind::Zap => l("Laser-„Piu“", "Laser \"pew\""),
+            DrumKind::Off => l("Pad stumm", "Pad muted"),
         }
     }
     /// Standard-Hallanteil je Sound.
@@ -322,6 +401,200 @@ impl Pad {
     }
 }
 
+// ---------------------------------------------------------------- Beat (eingebauter Rhythmus)
+
+/// Standard-Tempo; einstellbar zwischen BPM_MIN und BPM_MAX (Beat, Echo und MIDI-Datei)
+pub const DEFAULT_BPM: f32 = 122.0;
+pub const BPM_MIN: f32 = 60.0;
+pub const BPM_MAX: f32 = 180.0;
+pub const BEAT_STEPS: usize = 16;
+
+/// Längstes Muster: 4 Takte à 16 Sechzehntel. Jede Spur ist 16, 32 oder 64 Schritte lang
+/// und wiederholt sich darin (eine 16er-Spur läuft also 4× pro Durchgang).
+pub const BEAT_LOOP: usize = 64;
+
+/// Eine Spur eines Beats: welcher Drum-Sound, wie lang/hoch, und das Muster.
+/// `x` = laut, `o` = mittel, `g` = leise („Ghost“), `.` = Pause.
+pub struct BeatTrack {
+    pub kind: DrumKind,
+    /// wie `Pad::decay` (0.5 = normal)
+    pub decay: f32,
+    /// Halbtöne
+    pub tune: f32,
+    pub pat: &'static str,
+}
+
+const fn tr(kind: DrumKind, decay: f32, tune: f32, pat: &'static str) -> BeatTrack {
+    BeatTrack { kind, decay, tune, pat }
+}
+
+/// Anschlagstärke eines Muster-Zeichens
+pub fn beat_vel(c: u8) -> Option<f32> {
+    match c {
+        b'x' => Some(1.0),
+        b'o' => Some(0.6),
+        b'g' => Some(0.3),
+        _ => None,
+    }
+}
+
+pub struct BeatStyle {
+    /// (Deutsch, Englisch)
+    pub names: (&'static str, &'static str),
+    pub hints: (&'static str, &'static str),
+    pub tracks: &'static [BeatTrack],
+}
+
+impl BeatStyle {
+    pub fn name(&self) -> &'static str {
+        if en() { self.names.1 } else { self.names.0 }
+    }
+    pub fn hint(&self) -> &'static str {
+        if en() { self.hints.1 } else { self.hints.0 }
+    }
+    /// Wie viele Takte ein Durchgang hat (1, 2 oder 4)
+    pub fn bars(&self) -> usize {
+        self.tracks.iter().map(|t| t.pat.len()).max().unwrap_or(16) / 16
+    }
+}
+
+pub const BEAT_STYLES: &[BeatStyle] = &[
+    BeatStyle {
+        names: ("Deep Techno", "Deep Techno"),
+        hints: ("Tief, warm und gleichmäßig – rollendes Rumble zwischen den Kicks. Schön bei 120–126 BPM.", "Deep, warm and steady – rolling rumble between the kicks. Nice at 120–126 BPM."),
+        tracks: &[
+            tr(DrumKind::Kick, 0.50, 0.0, "x...x...x...x..."),
+            tr(DrumKind::Rumble, 0.15, 0.0, "..o...o...o...o."),
+            tr(DrumKind::Shaker, 0.50, 0.0, ".g.g.g.g.g.g.g.g"),
+            tr(DrumKind::HatOpen, 0.30, 0.0, "..g...g...g...g."),
+            tr(DrumKind::Rim, 0.50, 0.0, "...o......o....."),
+            tr(DrumKind::Clap, 0.60, 0.0, "............o..."),
+        ],
+    },
+    BeatStyle {
+        names: ("Rolling", "Rolling"),
+        hints: ("Das Rumble rollt nach jedem Kick zweimal nach – treibt und drückt. 124–130 BPM.", "The rumble rolls twice after every kick – drives and pushes. 124–130 BPM."),
+        tracks: &[
+            tr(DrumKind::Kick, 0.50, 0.0, "x...x...x...x..."),
+            tr(DrumKind::Rumble, 0.05, 0.0, ".og..og..og..og."),
+            tr(DrumKind::HatClosed, 0.50, 0.0, "..o...o...o...o."),
+            tr(DrumKind::Clap, 0.50, 0.0, "....o.......o..."),
+        ],
+    },
+    BeatStyle {
+        names: ("Cinematic", "Cinematic"),
+        hints: ("4 Takte: großer Film-Schlag am Anfang, Riser baut Spannung auf, Tom-Wirbel am Ende. 118–124 BPM.", "4 bars: big film hit at the start, riser builds tension, tom roll at the end. 118–124 BPM."),
+        tracks: &[
+            tr(DrumKind::Kick, 0.50, 0.0, concat!("x...x...x...x...", "x...x...x...x...", "x...x...x...x...", "x...x...x.......")),
+            tr(DrumKind::Rumble, 0.15, 0.0, "..o...o...o...o."),
+            tr(DrumKind::HatOpen, 0.35, 0.0, "..o...o...o...o."),
+            tr(DrumKind::Clap, 0.50, 0.0, "....o.......o..."),
+            tr(DrumKind::Impact, 0.50, 0.0, concat!("o...............", "................", "................", "................")),
+            tr(DrumKind::Crash, 0.50, 0.0, concat!("g...............", "................", "................", "................")),
+            tr(DrumKind::Riser, 0.50, 0.0, concat!("................", "................", "........o.......", "................")),
+            tr(DrumKind::Tom, 0.40, -3.0, concat!("................", "................", "................", "............o.oo")),
+        ],
+    },
+    BeatStyle {
+        names: ("Hypnotisch", "Hypnotic"),
+        hints: ("4 Takte, die sich langsam verändern – man verliert sich darin. 122–128 BPM.", "4 bars that slowly change – you get lost in it. 122–128 BPM."),
+        tracks: &[
+            tr(DrumKind::Kick, 0.50, 0.0, "x...x...x...x..."),
+            tr(DrumKind::Rumble, 0.10, 0.0, "..g...g...g...g."),
+            tr(DrumKind::HatClosed, 0.50, 0.0, concat!("..o...o...o...o.", "..o...o...o...o.", "..o...o...o.o.o.", "..o.o.o...o.o.oo")),
+            tr(DrumKind::Rim, 0.50, 0.0, concat!("...o......o.....", "...o......o..o..", "...o......o.....", "...o..o...o..o.o")),
+            tr(DrumKind::Zap, 0.30, -12.0, concat!("................", "................", "................", "..............g.")),
+        ],
+    },
+    BeatStyle {
+        names: ("Trailer", "Trailer"),
+        hints: ("Halbes Tempo, riesige Schläge wie im Kino-Trailer. Klingt mächtig bei 100–120 BPM.", "Half tempo, huge hits like a movie trailer. Sounds mighty at 100–120 BPM."),
+        tracks: &[
+            tr(DrumKind::Kick, 0.60, 0.0, "x.........x....."),
+            tr(DrumKind::Rumble, 0.60, 0.0, "x..............."),
+            tr(DrumKind::Snare, 0.70, -3.0, "........x......."),
+            tr(DrumKind::HatClosed, 0.50, 0.0, "..g...g...g...g."),
+            tr(DrumKind::Impact, 0.50, 0.0, concat!("x...............", "................", "................", "................")),
+            tr(DrumKind::Crash, 0.50, 0.0, concat!("o...............", "................", "................", "................")),
+            tr(DrumKind::Riser, 0.50, 0.0, concat!("................", "................", "........o.......", "................")),
+            tr(DrumKind::Tom, 0.50, -5.0, concat!("................", "................", "................", "........o.o.oooo")),
+        ],
+    },
+    BeatStyle {
+        names: ("Dunkler Puls", "Dark Pulse"),
+        hints: ("Langsam und düster: nur ein schwerer Puls und leise Hats. Gut für ruhige Stellen.", "Slow and gloomy: just a heavy pulse and quiet hats. Good for calm parts."),
+        tracks: &[
+            tr(DrumKind::Kick, 0.60, 0.0, "x.......x......."),
+            tr(DrumKind::Rumble, 0.40, -3.0, "x.......x......."),
+            tr(DrumKind::HatClosed, 0.50, 0.0, "g.g.g.g.g.g.g.g."),
+            tr(DrumKind::Rim, 0.50, 0.0, "...........o...."),
+        ],
+    },
+    BeatStyle {
+        names: ("Breakdown", "Breakdown"),
+        hints: ("Ohne Kick – baut 4 Takte Spannung auf. Danach auf einen Beat mit Kick umschalten = Drop!", "No kick – builds 4 bars of tension. Then switch to a beat with a kick = drop!"),
+        tracks: &[
+            tr(DrumKind::Rumble, 0.90, -5.0, concat!("o...............", "................")),
+            tr(DrumKind::Shaker, 0.50, 0.0, "g.g.g.g.g.g.g.g."),
+            tr(DrumKind::Riser, 0.50, 0.0, concat!("................", "................", "........o.......", "................")),
+            tr(DrumKind::Snare, 0.40, 0.0, concat!("................", "................", "........g...g...", "g...g...o.o.oxxx")),
+        ],
+    },
+    BeatStyle {
+        names: ("Techno", "Techno"),
+        hints: ("Gerader 4/4-Beat: Bumm-Tss-Bumm-Tss. Passt zu allem.", "Straight 4/4 beat: boom-tss-boom-tss. Fits everything."),
+        tracks: &[
+            tr(DrumKind::Kick, 0.50, 0.0, "x...x...x...x..."),
+            tr(DrumKind::HatOpen, 0.50, 0.0, "..o...o...o...o."),
+            tr(DrumKind::Clap, 0.50, 0.0, "....x.......x..."),
+            tr(DrumKind::Shaker, 0.50, 0.0, ".o.o.o.o.o.o.o.o"),
+        ],
+    },
+    BeatStyle {
+        names: ("Minimal", "Minimal"),
+        hints: ("Wenig Elemente, viel Platz für deine Sounds.", "Few elements, lots of room for your sounds."),
+        tracks: &[
+            tr(DrumKind::Kick, 0.50, 0.0, "x...x...x...x..."),
+            tr(DrumKind::Rim, 0.50, 0.0, "...o..o....o..o."),
+            tr(DrumKind::HatClosed, 0.50, 0.0, "..o...o...o...o."),
+        ],
+    },
+    BeatStyle {
+        names: ("Breakbeat", "Breakbeat"),
+        hints: ("Holpriger, wilder Rhythmus – nicht immer auf dem Schlag.", "Bumpy, wild rhythm – not always on the beat."),
+        tracks: &[
+            tr(DrumKind::Kick, 0.50, 0.0, "x.x.......x....."),
+            tr(DrumKind::Snare, 0.50, 0.0, "....x..o.o..x..o"),
+            tr(DrumKind::HatClosed, 0.50, 0.0, "o.o.o.o.o.o.o.o."),
+        ],
+    },
+    BeatStyle {
+        names: ("Nur Kick", "Kick Only"),
+        hints: ("Nur der Grundschlag – du machst den Rest auf den Pads.", "Just the basic beat – you do the rest on the pads."),
+        tracks: &[
+            tr(DrumKind::Kick, 0.50, 0.0, "x...x...x...x..."),
+        ],
+    },
+];
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+pub struct BeatCfg {
+    pub style: usize,
+    pub vol: f32,
+    #[serde(default = "default_bpm")]
+    pub bpm: f32,
+}
+
+fn default_bpm() -> f32 {
+    DEFAULT_BPM
+}
+
+impl Default for BeatCfg {
+    fn default() -> Self {
+        BeatCfg { style: 0, vol: 0.8, bpm: DEFAULT_BPM }
+    }
+}
+
 // ---------------------------------------------------------------- Song-Spuren (MIDImix)
 
 pub const NUM_DECKS: usize = 8;
@@ -341,19 +614,19 @@ impl Fx {
     pub fn name(self) -> &'static str {
         match self {
             Fx::Filter => "Filter",
-            Fx::Hall => "Hall",
+            Fx::Hall => l("Hall", "Reverb"),
             Fx::Echo => "Echo",
-            Fx::Bass => "Bässe",
-            Fx::Mitten => "Mitten",
-            Fx::Hoehen => "Höhen",
+            Fx::Bass => l("Bässe", "Bass"),
+            Fx::Mitten => l("Mitten", "Mids"),
+            Fx::Hoehen => l("Höhen", "Highs"),
         }
     }
     pub fn hint(self) -> &'static str {
         match self {
-            Fx::Filter => "Mitte = aus · links = dumpf · rechts = dünn",
-            Fx::Hall => "links = trocken · rechts = großer Raum",
-            Fx::Echo => "links = aus · rechts = viel Echo",
-            Fx::Bass | Fx::Mitten | Fx::Hoehen => "Mitte = normal · links = weg · rechts = mehr",
+            Fx::Filter => l("Mitte = aus · links = dumpf · rechts = dünn", "centre = off · left = muffled · right = thin"),
+            Fx::Hall => l("links = trocken · rechts = großer Raum", "left = dry · right = big room"),
+            Fx::Echo => l("links = aus · rechts = viel Echo", "left = off · right = lots of echo"),
+            Fx::Bass | Fx::Mitten | Fx::Hoehen => l("Mitte = normal · links = weg · rechts = mehr", "centre = normal · left = gone · right = more"),
         }
     }
     /// Neutralstellung
@@ -366,12 +639,12 @@ impl Fx {
     pub fn display(self, v: f32) -> String {
         match self {
             Fx::Filter => {
-                if (v - 0.5).abs() < 0.03 { "aus".into() } else if v < 0.5 { format!("dumpf {:.0}%", (0.5 - v) * 200.0) } else { format!("dünn {:.0}%", (v - 0.5) * 200.0) }
+                if (v - 0.5).abs() < 0.03 { l("aus", "off").into() } else if v < 0.5 { format!("{} {:.0}%", l("dumpf", "muffled"), (0.5 - v) * 200.0) } else { format!("{} {:.0}%", l("dünn", "thin"), (v - 0.5) * 200.0) }
             }
             Fx::Hall | Fx::Echo => format!("{:.0}%", v * 100.0),
             _ => {
                 let g = eq_gain(v);
-                if g < 0.01 { "weg".into() } else { format!("{:+.0} dB", 20.0 * g.log10()) }
+                if g < 0.01 { l("weg", "gone").into() } else { format!("{:+.0} dB", 20.0 * g.log10()) }
             }
         }
     }
@@ -483,10 +756,28 @@ pub struct Config {
     pub song_dir: String,
     #[serde(default)]
     pub show_midimix: bool,
+    #[serde(default)]
+    pub beat: BeatCfg,
+    /// Taste → Beat: -1 = keiner, -2 = Beat stoppen, 0.. = Beat-Stil starten/wechseln
+    #[serde(default = "default_beat_keys")]
+    pub beat_keys: Vec<i8>,
+    /// Sprache der Oberfläche: false = Deutsch, true = English (Standard)
+    #[serde(default = "default_true")]
+    pub english: bool,
+}
+
+pub const BEAT_KEY_STOP: i8 = -2;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_beat_keys() -> Vec<i8> {
+    vec![-1; 128]
 }
 
 fn default_song_dir() -> String {
-    format!("{}/Music", std::env::var("HOME").unwrap_or_default())
+    crate::paths::music_dir().to_string_lossy().into_owned()
 }
 
 pub fn default_pad_notes() -> Vec<u8> {
@@ -526,6 +817,9 @@ impl Default for Config {
             decks: vec![Deck::default(); NUM_DECKS],
             song_dir: default_song_dir(),
             show_midimix: false,
+            beat: BeatCfg::default(),
+            beat_keys: default_beat_keys(),
+            english: true,
         }
     }
 }
@@ -573,6 +867,17 @@ impl Config {
             self.pad_layout = 1;
         }
         self.pad_channel &= 0x0F;
+        self.beat.style = self.beat.style.min(BEAT_STYLES.len() - 1);
+        self.beat.vol = self.beat.vol.clamp(0.0, 1.0);
+        if self.beat_keys.len() != 128 {
+            self.beat_keys = default_beat_keys();
+        }
+        for b in &mut self.beat_keys {
+            if *b < BEAT_KEY_STOP || *b >= BEAT_STYLES.len() as i8 {
+                *b = -1;
+            }
+        }
+        self.beat.bpm = if self.beat.bpm.is_finite() { self.beat.bpm.clamp(BPM_MIN, BPM_MAX).round() } else { DEFAULT_BPM };
         self.decks.resize(NUM_DECKS, Deck::default());
         if self.knobs.len() != NUM_KNOBS {
             self.knobs = d.knobs;
@@ -585,8 +890,7 @@ impl Config {
     }
 
     pub fn path() -> std::path::PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        std::path::PathBuf::from(home).join(".config/cinesynth/config.toml")
+        crate::paths::config_dir().join("config.toml")
     }
 
     pub fn load() -> Self {
@@ -629,6 +933,27 @@ impl Config {
     }
     pub fn is_pad(&self, ch: u8, note: u8) -> bool {
         ch == self.pad_channel && self.pad_notes.contains(&note)
+    }
+
+    /// Liegt auf dieser Taste ein Beat (oder Beat-Stopp)?
+    pub fn beat_key(&self, note: u8) -> Option<i8> {
+        let b = *self.beat_keys.get(note as usize)?;
+        (b != -1).then_some(b)
+    }
+
+    /// Beat-Taste gedrückt: Stil setzen und sagen, ob der Beat danach laufen soll.
+    /// Gleiche Regel in Engine und GUI, damit beide Configs gleich bleiben.
+    /// Läuft genau dieser Beat schon → stoppen. Sonst → wechseln bzw. starten.
+    pub fn apply_beat_key(&mut self, b: i8, playing: bool) -> bool {
+        if b < 0 {
+            return false;
+        }
+        let s = (b as usize).min(BEAT_STYLES.len() - 1);
+        if playing && self.beat.style == s {
+            return false;
+        }
+        self.beat.style = s;
+        true
     }
 
     /// Welcher Sound wird gerade von Knob-CC verändert? (Fokus)
@@ -692,6 +1017,24 @@ pub fn is_black(n: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn volume_taper_is_even() {
+        use super::vol_gain;
+        let db = |x: f32| 20.0 * vol_gain(x).log10();
+        // gleich große Schritte am Regler ≈ ähnlich große Lautstärke-Schritte (oben nicht „tot“)
+        let upper = db(1.0) - db(0.5);
+        let lower = db(0.5) - db(0.25);
+        println!("0.25 {:.1} dB · 0.5 {:.1} dB · 0.75 {:.1} dB · 1.0 {:.1} dB", db(0.25), db(0.5), db(0.75), db(1.0));
+        assert!(upper > 15.0 && lower > 15.0, "oben {upper:.1} dB, unten {lower:.1} dB");
+        assert_eq!(vol_gain(0.0), 0.0);
+        // Standardstellungen bleiben etwa gleich laut wie vorher (≤ 1 dB Unterschied)
+        let same = |new: f32, old: f32| (20.0 * (new / old).log10()).abs() < 1.0;
+        assert!(same(vol_gain(0.8) * 0.94, 0.8 * 1.2), "Pad");
+        assert!(same(vol_gain(0.7) * 1.4, (1.4f32 * 0.7).powi(2)), "Sound");
+        assert!(same(vol_gain(0.8) * 0.56, 0.8 * 0.8 * 0.9), "Spur");
+        assert!(same(vol_gain(0.75), 0.75 * 0.75 * 1.5), "Master");
+    }
+
     #[test]
     fn migrate_user_config() {
         let Ok(p) = std::env::var("CINESYNTH_TEST_CFG") else { return };

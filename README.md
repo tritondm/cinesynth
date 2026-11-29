@@ -1,147 +1,254 @@
 # cinesynth
 
-Ein eigener Synthesizer + Song-Mixer für **Akai MPK Mini MK3** und **Akai MIDImix**,
-als native Linux-Desktop-App in Rust. Läuft ohne DAW, sieht aus wie Omarchy/Hyprland
-(Farben kommen live aus dem aktuellen Omarchy-Theme).
+🇬🇧 **English** · 🇩🇪 [Deutsch](README.de.md)
 
-- **MPK Mini** → spielt Synth-Sounds (Tasten) und Drums/FX (Pads)
-- **MIDImix** → 8 Spuren, auf jeder liegt ein Lied (MP3/WAV/FLAC/OGG/M4A), dazu Lautstärke, Start/Stop und 3 Klang-Knobs
-- Beide Controller sind in der Oberfläche **als Bild** zu sehen und leuchten mit
-- **EDIT-Modus**: am echten Gerät anfassen, was man ändern will → direkt programmieren
-- **● Behalten**: die App hört immer mit – ein Klick speichert die letzten 3 Minuten als WAV + MIDI
+A standalone synthesizer, drum machine and song mixer for **two cheap Akai MIDI controllers**,
+written in Rust as a native desktop app for Linux (Windows build included). No DAW needed.
+Colours follow the desktop theme live.
+
+![cinesynth with the beat running](docs/screenshots/main.png)
+
+> ### ⚠️ Made for exactly these two controllers
+>
+> cinesynth is built **only** for the **Akai MPK Mini MK3** (25 keys, 8 pads, 8 knobs, joystick)
+> and the **Akai MIDImix** (8 faders, 24 knobs, buttons): two small, inexpensive controllers.
+> The app draws these devices, lights up what you touch, and its mappings, LEDs and layout
+> follow their factory defaults.
+> Other MIDI keyboards can be switched on in the device menu and will play notes, but pads,
+> knobs and the mixer will most likely not line up. There are no plans to support other hardware.
+
+- **MPK Mini** → plays synth sounds (keys) and drums/FX (pads)
+- **MIDImix** → 8 tracks, each holding a song (MP3/WAV/FLAC/OGG/M4A), with volume, start/stop and 3 tone knobs
+- Both controllers are **drawn on screen** and light up as you play
+- **EDIT mode**: touch what you want to change on the real device, then set it up right away
+- **● Keep**: the app is always listening. One click saves the last 3 minutes as WAV + MIDI
+- **▶ Beat**: a ready-made rhythm at the push of a button (space bar). Just play along
+- **🎲 Dice** for sounds, pads and beats · every knob has an everyday name and a hover explanation
+- **EN / DE**: English (default) or German interface (button next to the app name)
 
 ---
 
-## Teil 1 – Bedienung
+## Install
 
-### Starten
+Downloads are on the [Releases page](https://github.com/tritondm/cinesynth/releases).
 
-- App-Launcher (`Super + Space`) → **cinesynth**
-- oder im Terminal: `~/.local/bin/cinesynth`
+**Arch Linux** (and Arch-based distros):
 
-Die App verbindet automatisch jeden MIDI-Eingang, der `MPK` oder `MIDI Mix` im Namen hat
-(auch wenn er später angesteckt wird, alle 2 s wird neu gesucht). Weitere Eingänge kann man
-oben im Menü **● MPK mini 3, MIDI Mix** an- und abhaken.
+```sh
+sudo pacman -U cinesynth-*-x86_64.pkg.tar.zst
+```
 
-### Grundprinzip: EDIT
+Or build the package yourself from a checkout:
 
-| Modus | Was passiert |
+```sh
+cd packaging/arch && CINESYNTH_SRC="$PWD/../.." makepkg -si
+```
+
+**Windows 10/11** (64-bit): unzip `cinesynth-*-windows-x86_64.zip` and start `cinesynth.exe`.
+Settings are stored in `%APPDATA%\cinesynth`, recordings in `Music\cinesynth-aufnahmen`.
+Close other music apps that use the controllers first: on Windows only one app at a time
+can open a MIDI device. The Windows build is made automatically and is less tested than the Linux one.
+
+**From source** (any platform with Rust):
+
+```sh
+cargo build --release
+./target/release/cinesynth
+```
+
+## Getting started
+
+- Start **cinesynth** from your app launcher, or run `cinesynth` in a terminal
+
+The app automatically connects every MIDI input with `MPK` or `MIDI Mix` in its name.
+It rescans every 2 s, so devices plugged in later also connect. You can tick other inputs
+on and off in the **● MPK mini 3, MIDI Mix** menu at the top.
+
+When nothing is selected, the editor shows a short "LET'S GO – IN 4 STEPS" guide:
+start the beat, play along on keys and pads, then **● Keep** what sounded good.
+
+### The basic idea: EDIT
+
+| Mode | What happens |
 |---|---|
-| **Spielmodus** (EDIT aus) | Controller spielen nur, nichts ändert sich |
-| **EDIT an** (gelber Rahmen) | Was du am echten Gerät anfasst, wird ausgewählt und unten im Editor angezeigt |
+| **Play mode** (EDIT off) | the controllers only play, nothing changes |
+| **EDIT on** (yellow frame) | whatever you touch on the real device is selected and shown in the editor below |
 
-EDIT schaltet man mit dem Button **EDIT** im MPK-Bild oder mit der Taste **E**.
-**Esc** hebt die Auswahl auf. Klicken in der Oberfläche wählt immer aus, egal ob EDIT an ist.
+Toggle EDIT with the **EDIT** button in the MPK picture or the **E** key.
+**Esc** clears the selection. Clicking in the window always selects, EDIT on or not.
 
-Alles wird **automatisch gespeichert** (1,5 s nach der letzten Änderung und beim Beenden).
+Everything is **saved automatically** (1.5 s after the last change and when you quit).
 
-### ● Behalten – Aufnehmen, ohne vorher an Aufnahme zu denken
+![EDIT mode: a key range is selected, choose a sound](docs/screenshots/edit-keys.png)
 
-Die App nimmt **immer** die letzten **3 Minuten** im Speicher mit (Klang *und* jede Note).
-Hast du einen guten Rhythmus gefunden, drückst du danach:
+---
 
-- **● Behalten** (rot, oben rechts) **oder Taste R** **oder SOLO am MIDImix**
+## ▶ Beat – just play along
 
-Gespeichert wird in `~/Music/cinesynth-aufnahmen/`:
+The **beat bar** sits below the MPK picture:
 
-| Datei | Inhalt | Wofür |
+- **▶ Start beat** or the **space bar** → a ready-made rhythm plays
+- Tap a style, or **🎲** for a random one. Tapping a style also starts the beat:
+
+| Style | Bars | Character |
 |---|---|---|
-| `jam-DATUM_ZEIT.wav` | genau so, wie es klang (inkl. Liedern vom MIDImix, Hall, Echo) | anhören, als Sample in Renoise, auf eine MIDImix-Spur legen |
-| `jam-DATUM_ZEIT.mid` | jede Note: eine Spur pro Sound (mit Namen) + Drums auf Kanal 10 | in **Renoise** ziehen → Noten bearbeiten, andere Instrumente drauf |
+| **Deep Techno** | 1 | warm, rolling rumble between the kicks (120–126 BPM) |
+| **Rolling** | 1 | the rumble rolls twice after every kick, driving (124–130) |
+| **Cinematic** | 4 | impact + crash at the start, a riser builds up, tom roll at the end (118–124) |
+| **Hypnotic** | 4 | hats and rims change slowly from bar to bar (122–128) |
+| **Trailer** | 4 | half time, huge hits like a movie trailer (100–120) |
+| **Dark Pulse** | 1 | just a heavy pulse + quiet hats, for calm parts |
+| **Breakdown** | 4 | no kick, riser + snare roll → switch afterwards = drop |
+| Techno · Minimal · Breakbeat · Kick Only | 1 | simple basic beats |
 
-- Stille am Anfang wird abgeschnitten (hast du erst vor 40 s angefangen, ist die Datei 40 s lang),
-  am Ende bleibt 1 s Hall-Ausklang.
-- Die MIDI-Datei hat **122 BPM** und beginnt genau mit der ersten Note (= Schlag 1 in Renoise).
-- Pads werden als General-MIDI-Drums gespeichert (Kick 36, Snare 38, Clap 39, Hat 42/46 …).
-- Nach dem Speichern erscheint oben eine Meldung mit **Ordner öffnen**. Die Aufnahmen tauchen
-  auch in der Liederliste des MIDImix auf (liegen ja in `~/Music`).
+- On multi-bar beats, "Bar 2/4" shows where you are.
+- **Tempo** (60–180 BPM, default 122): use **−/+**, drag or type the number, or **Tap**
+  (click several times in time, e.g. along with a song). The tempo applies to the beat,
+  the echo and the MIDI file saved by "Keep".
+- The 16 lights show where the beat is (big dots = beats, green = kick).
+- The **volume** slider is for the beat only. **■** at the top (panic) stops the beat too.
+- **Beats on keys:** EDIT on → press a key on the MPK → in the editor under
+  "PUT A BEAT ON THIS KEY", tap a beat (or **■ Stop**). From then on the key starts that beat.
+  If another one is running it switches over in time, and pressing again stops it.
+  **"Spread all beats + stop onto the white keys from …"** puts every beat on its own white key.
+  Beat keys are green and the running beat lights up. **✕ no beat** turns it back into a sound key.
+- The beat is recorded by **● Keep** (in the WAV, and as drums in the MIDI file).
 
-### Oberfläche ein-/ausblenden
+## Hover help
 
-- **MIDImix an/aus** (oben): blendet das Mischpult mit den 8 Lied-Spuren ein. Standard: aus.
-  Wird der MIDImix im EDIT-Modus angefasst, blendet er sich automatisch ein.
-- Der Editor erscheint immer direkt unter dem Gerät, zu dem die Auswahl gehört.
+Hover over a button, knob, pad or the keyboard to see one sentence about what it does.
+The knobs have everyday names, and the help shows the technical term too:
 
-### MPK Mini – Tasten (Sounds)
+| Name | Technical term | | Name | Technical term |
+|---|---|---|---|---|
+| Brightness | Cutoff | | Fade In | Attack |
+| Edge | Resonance | | Fade Down | Decay |
+| Dirt | Drive | | Hold | Sustain |
+| Wah / Wah Start / Wah Length | Filter envelope | | Fade Out | Release |
+| 2nd Voice / 2nd Pitch | Osc 2 mix / semitones | | Wobble / Wobble Speed | LFO → filter / LFO rate |
+| Shimmer | Detune | | Glide | Portamento |
+| Depth | Sub oscillator | | Echo | Delay |
 
-1. EDIT an, eine Taste drücken, innerhalb von 3 s eine zweite Taste → das ist der **Bereich**
-   (in der Oberfläche: Klick, dann Shift+Klick).
-2. Einen Sound antippen: *Dark Pad, Rumble Bass, Acid Bass, Sub Bass, Pluck Arp, Glass Lead,
-   Strings, Drone, Init* oder eigene Presets. *— stumm —* macht den Bereich still.
-3. Darunter den Sound bearbeiten: Name, Oktave, Mono/Glide, Wellenformen und 23 Regler
-   in den Gruppen Oszillator / Filter / Lautstärke / Bewegung / Effekte.
-4. **Als eigenes Preset speichern** → taucht danach in der Sound-Liste auf.
+All volume controls (master, beat, MIDImix faders, pad and sound volume) use an audio taper
+like a mixing desk: ¼ ≈ −30 dB, middle ≈ −12 dB, ¾ ≈ −1.5 dB, top = +6 dB. Tooltips show the dB value.
 
-Die farbige Leiste über der Tastatur zeigt, welcher Sound wo liegt. Bis zu 8 verschiedene
-Sounds gleichzeitig. Standard: unter C4 *Rumble Bass*, ab C4 *Dark Pad*.
+## ● Keep – record without thinking about recording first
 
-Regler: ziehen (hoch/rechts = mehr), Mausrad, **Shift** = fein, **Doppelklick** = Standardwert.
+The app **always** keeps the last **3 minutes** in memory (the sound *and* every note).
+Found a good groove? Afterwards press:
 
-### MPK Mini – Pads (Drums & FX)
+- **● Keep** (red, top right) **or the R key** **or SOLO on the MIDImix**
 
-- EDIT an, Pad anschlagen → Sound antippen: Kick, Rumble, Snare, Clap, Hat zu, Hat offen,
-  Crash, Tom, Rim, Shaker, Impact, Riser, Drop, Zap oder *aus*
-- Pro Pad: Tune (±24 Halbtöne), Länge, Lautstärke, Hall, Delay
-- Bank A / Bank B = 16 Pads
+Files are saved to `~/Music/cinesynth-aufnahmen/`:
 
-**Pads einlernen:** Weil der MPK je nach Programm andere Noten sendet (bei „FLStudio20“ z. B.
-37, 36, 42, 54 …), lernt die App die Pads ein: oben **⟳ Pads einlernen** → immer das gelb
-blinkende Pad anschlagen (Pad 1–8, dann am MPK BANK B drücken, Pad 1–8). Einzelnes Pad
-korrigieren: Pad auswählen → **🎯 Note neu einlernen**.
+| File | Contents | Use it for |
+|---|---|---|
+| `jam-DATE_TIME.wav` | exactly what you heard (incl. MIDImix songs, reverb, echo) | listening, as a sample in Renoise, on a MIDImix track |
+| `jam-DATE_TIME.mid` | every note: one track per sound (named) + drums on channel 10 | drag into **Renoise** → edit notes, try other instruments |
 
-### MPK Mini – Knobs K1–K8
-
-- EDIT an, Knob drehen → festlegen, welchen Parameter er steuert
-- Die Knobs wirken immer auf den **Sound, den du zuletzt gespielt hast**
-- Standard: Cutoff, Resonanz, Env Menge, Attack, Release, Detune, Delay, Hall
-
-### MPK Mini – Joystick
-
-- links/rechts: Pitch Bend ±2 Halbtöne
-- hoch: Modulation (Vibrato + Filter-Bewegung über den LFO des Sounds)
-
-### MIDImix – 8 Song-Spuren
-
-| MIDImix | Funktion |
-|---|---|
-| **REC ARM** (rot) | Lied der Spur **starten / stoppen** (Stop = zurück an den Anfang). LED leuchtet beim Abspielen |
-| **MUTE** | Spur stumm, Lied läuft weiter. LED leuchtet, wenn stumm |
-| **Fader 1–8** | Lautstärke der Spur |
-| **MASTER** | Gesamtlautstärke (auch Synth und Pads) |
-| **3 Knobs pro Spur** | Klang. Standard: oben **Hall**, Mitte **Echo**, unten **Filter** |
-| **BANK ◀ / ▶** | voriges / nächstes Lied auf der *ausgewählten* Spur |
-| **SOLO** | **● Behalten** (letzte 3 Minuten speichern) |
-
-**Lied auf eine Spur legen:** EDIT an → an der Spur am MIDImix etwas bewegen (oder Spur im Bild
-anklicken) → Lied aus der Liste antippen. Oder: Audiodatei ins Fenster ziehen.
-
-Die Liste kommt aus dem Ordner `~/Music` (2 Unterordner-Ebenen tief, Ordner im Editor änderbar).
-
-**Knob-Funktionen pro Spur** (im Spur-Editor umstellbar):
-
-| Funktion | Bedeutung |
-|---|---|
-| Filter | Mitte = aus · links = dumpf (Tiefpass) · rechts = dünn (Hochpass) – DJ-Filter |
-| Hall | links = trocken · rechts = großer Raum |
-| Echo | links = aus · rechts = viel Echo |
-| Bässe / Mitten / Höhen | Mitte = normal · ganz links = weg · rechts = bis +6 dB |
-
-Außerdem im Spur-Editor: Start/Stop, **Endlos wiederholen**, Stumm, Fortschrittsbalken zum
-Springen, *Spur leeren*.
-
-### Kopfzeile
-
-- **● Controller** – verbundene Geräte. Klick: Eingänge wählen, **Pads einlernen**, Audio-Status
-- **MIDImix an/aus**
-- **Oszilloskop** – zeigt das Ausgangssignal
-- **Master** – Gesamtlautstärke
-- **● Behalten** – letzte 3 Minuten speichern
-- **■** – Panik: alle Synth-Töne und Pads sofort aus
-
-**Tastatur-Kürzel:** `E` = EDIT · `R` = Behalten · `Esc` = Auswahl / Einlernen abbrechen
+- Silence at the start is cut off (if you started 40 s ago, the file is 40 s long), and
+  1 s of reverb tail is kept at the end.
+- The MIDI file uses the current **tempo** (default 122 BPM) and starts exactly on the first note (= beat 1 in Renoise).
+- Pads are saved as General MIDI drums (kick 36, snare 38, clap 39, hat 42/46 …).
+- After saving, a message with **Open folder** appears. The recordings also show up in the
+  MIDImix song list (they live in `~/Music`).
 
 ---
 
-## Teil 2 – Wie es programmiert ist
+## MPK Mini MK3
 
-Aufbau, Threads, Audio-Engine, Datenmodell, MIDI-Belegung, Bauen & Testen: siehe **[FUNCTION.md](FUNCTION.md)**.
+### Keys (sounds)
+
+1. EDIT on, press a key, then a second key within 3 s → that is the **range**
+   (in the window: click, then Shift+click).
+2. Tap a sound (or **🎲 Random** for a random, slightly varied sound): *Dark Pad, Rumble Bass,
+   Acid Bass, Sub Bass, Pluck Arp, Glass Lead, Strings, Drone, Init* or your own presets.
+   *— muted —* silences the range.
+3. Below that, edit the sound: name, octave, mono/glide, waveforms and 23 knobs
+   in the groups Oscillator / Filter / Volume / Movement / Effects.
+4. **Save as your own sound** → it then appears in the sound list.
+
+The coloured bar above the keyboard shows which sound is where. Up to 8 different sounds
+at once. Default: *Rumble Bass* below C4, *Dark Pad* from C4 up.
+
+Knobs: drag (up/right = more), mouse wheel, **Shift** = fine, **double-click** = default value.
+
+### Pads (drums & FX)
+
+![Pad editor](docs/screenshots/pads.png)
+
+- EDIT on, hit a pad → tap a sound (or **🎲 Random**): Kick, Rumble, Snare, Clap, Hat closed,
+  Hat open, Crash, Tom, Rim, Shaker, Impact, Riser, Drop, Zap or *off*
+- Per pad: pitch (±24 semitones), length, volume, reverb, delay
+- Bank A / Bank B = 16 pads
+
+**Learning the pads:** the MPK sends different notes depending on its program (with
+"FLStudio20", for example, 37, 36, 42, 54 …), so the app learns the pads: at the top,
+**⟳ Learn pads** → always hit the pad that blinks yellow (pads 1–8, then press BANK B on the
+MPK, pads 1–8). To fix a single pad: select it → **Re-learn note**.
+
+### Knobs K1–K8
+
+- EDIT on, turn a knob → choose which parameter it controls
+- The knobs always affect the **sound you played last**
+- Default: Brightness, Edge, Wah, Fade In, Fade Out, Shimmer, Echo, Reverb
+
+### Joystick
+
+- left/right: pitch bend ±2 semitones
+- up: modulation (vibrato + filter movement via the sound's LFO)
+
+---
+
+## MIDImix – 8 song tracks
+
+![MIDImix with songs on the tracks](docs/screenshots/midimix.png)
+
+| MIDImix | Function |
+|---|---|
+| **REC ARM** (red) | **start / stop** the track's song (stop = back to the start). LED lights while playing |
+| **MUTE** | mute the track, the song keeps running. LED lights while muted |
+| **Faders 1–8** | track volume |
+| **MASTER** | overall volume (synth and pads too) |
+| **3 knobs per track** | tone. Default: top **Reverb**, middle **Echo**, bottom **Filter** |
+| **BANK ◀ / ▶** | previous / next song on the *selected* track |
+| **SOLO** | **● Keep** (save the last 3 minutes) |
+
+**Putting a song on a track:** EDIT on → move something on that track of the MIDImix (or
+click the track in the picture) → tap a song in the list. Or drag an audio file into the window.
+
+The list comes from `~/Music` (2 sub-folder levels deep; the folder can be changed in the editor).
+
+**Knob functions per track** (changeable in the track editor):
+
+| Function | Meaning |
+|---|---|
+| Filter | centre = off · left = muffled (low-pass) · right = thin (high-pass), a DJ filter |
+| Reverb | left = dry · right = big room |
+| Echo | left = off · right = lots of echo |
+| Bass / Mids / Highs | centre = normal · far left = gone · right = up to +6 dB |
+
+The track editor also has start/stop, **Loop forever**, mute, a progress bar for jumping, and
+*Clear track*.
+
+---
+
+## Top bar
+
+- **EN / DE**: switch language (English ↔ Deutsch), saved
+- **● Controllers**: connected devices. Click: choose inputs, **Learn pads**, audio status
+- **MIDImix on/off**: shows the mixer with the 8 song tracks (default: off;
+  it appears by itself when you touch the MIDImix in EDIT mode)
+- **Oscilloscope**: shows the output signal
+- **Master**: overall volume
+- **● Keep**: save the last 3 minutes
+- **■**: panic, all synth notes, pads and the beat off immediately
+
+**Keyboard shortcuts:** `Space` = beat on/off · `E` = EDIT · `R` = Keep · `Esc` = clear selection / cancel learning
+
+---
+
+## How it works
+
+Architecture, threads, audio engine, data model, MIDI mapping, building & testing:
+see **[FUNCTION.md](FUNCTION.md)** (in German).

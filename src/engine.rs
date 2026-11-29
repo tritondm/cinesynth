@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 pub enum Cmd {
     Note { ch: u8, note: u8, vel: u8, on: bool },
-    Cc { ch: u8, cc: u8, val: u8 },
+    Cc { cc: u8, val: u8 },
     Bend(f32),
     Config(Box<Config>),
     Focus(usize),
@@ -17,20 +17,24 @@ pub enum Cmd {
     Mix(MixEv),
     DeckLoad(usize, Option<Arc<Song>>),
     DeckToggle(usize),
-    DeckPlay(usize, bool),
     DeckSeek(usize, f32),
+    /// Eingebauten Beat starten/stoppen
+    BeatToggle,
 }
 
 /// Status der Song-Spuren für die Oberfläche.
 pub struct DeckStatus {
     pub playing: Vec<std::sync::atomic::AtomicBool>,
     pub pos: Vec<std::sync::atomic::AtomicU64>,
+    /// Aktueller Beat-Schritt (0..16), -1 = Beat aus
+    pub beat_step: std::sync::atomic::AtomicI32,
 }
 impl DeckStatus {
     pub fn new() -> Self {
         DeckStatus {
             playing: (0..NUM_DECKS).map(|_| Default::default()).collect(),
             pos: (0..NUM_DECKS).map(|_| Default::default()).collect(),
+            beat_step: std::sync::atomic::AtomicI32::new(-1),
         }
     }
     pub fn is_playing(&self, i: usize) -> bool {
@@ -38,6 +42,11 @@ impl DeckStatus {
     }
     pub fn frame(&self, i: usize) -> u64 {
         self.pos[i].load(Ordering::Relaxed)
+    }
+    /// Welcher Beat-Schritt gerade läuft (None = Beat aus)
+    pub fn beat(&self) -> Option<usize> {
+        let s = self.beat_step.load(Ordering::Relaxed);
+        (s >= 0).then_some(s as usize)
     }
 }
 
@@ -389,9 +398,19 @@ struct Delay {
 }
 impl Delay {
     fn new(sr: f32) -> Self {
-        // punktierte Achtel bei 122 BPM
-        let len = (60.0 / 122.0 * 0.75 * sr) as usize;
-        Delay { l: vec![0.0; len], r: vec![0.0; len], w: 0, len, lpl: 0.0, lpr: 0.0 }
+        // Puffer reicht für das langsamste Tempo; benutzt wird `len`
+        let cap = (60.0 / BPM_MIN * 0.75 * sr) as usize + 1;
+        let mut d = Delay { l: vec![0.0; cap], r: vec![0.0; cap], w: 0, len: 1, lpl: 0.0, lpr: 0.0 };
+        d.set_bpm(DEFAULT_BPM, sr);
+        d
+    }
+    /// Echo-Zeit = punktierte Achtel im aktuellen Tempo
+    fn set_bpm(&mut self, bpm: f32, sr: f32) {
+        let len = ((60.0 / bpm.clamp(BPM_MIN, BPM_MAX) * 0.75 * sr) as usize).clamp(1, self.l.len());
+        if len != self.len {
+            self.len = len;
+            self.w %= len;
+        }
     }
     #[inline]
     fn run(&mut self, inl: f32, inr: f32) -> (f32, f32) {
@@ -497,6 +516,10 @@ pub struct Engine {
     rec: Option<(Arc<Recorder>, crossbeam_channel::Sender<RecEv>)>,
     /// Taste → (Kanal, Tonhöhe) beim Anschlag, damit Note-Off passt
     rec_notes: [Option<(u8, u8)>; 128],
+    beat_on: bool,
+    beat_step: usize,
+    /// Frames bis zum nächsten Beat-Schritt
+    beat_wait: f64,
     // Chunk-Puffer
     dl: [f32; CHUNK],
     dr: [f32; CHUNK],
@@ -507,6 +530,7 @@ pub struct Engine {
 }
 
 impl Engine {
+    #[cfg(test)]
     pub fn new(sr: f32, cfg: Config, scope: Arc<Scope>) -> Self {
         Self::with_status(sr, cfg, scope, Arc::new(DeckStatus::new()))
     }
@@ -532,6 +556,9 @@ impl Engine {
             deck_status,
             rec: None,
             rec_notes: [None; 128],
+            beat_on: false,
+            beat_step: 0,
+            beat_wait: 0.0,
             dl: [0.0; CHUNK],
             dr: [0.0; CHUNK],
             sdl: [0.0; CHUNK],
@@ -556,13 +583,18 @@ impl Engine {
                     }
                 } else if ch == self.cfg.pad_channel && ch == PAD_CHANNEL {
                     // unbekanntes Pad auf Drum-Kanal: ignorieren
+                } else if let Some(b) = self.cfg.beat_key(note) {
+                    if on {
+                        let want = self.cfg.apply_beat_key(b, self.beat_on);
+                        self.set_beat(want);
+                    }
                 } else if on {
                     self.note_on(note, vel as f32 / 127.0);
                 } else {
                     self.note_off(note);
                 }
             }
-            Cmd::Cc { cc, val, .. } => match cc {
+            Cmd::Cc { cc, val } => match cc {
                 1 => self.modw = val as f32 / 127.0,
                 64 => {
                     self.sustain = val >= 64;
@@ -598,7 +630,7 @@ impl Engine {
                 self.deck_status.playing[i].store(false, Ordering::Relaxed);
             }
             Cmd::DeckToggle(i) => self.deck_play(i, !self.decks[i].playing),
-            Cmd::DeckPlay(i, on) => self.deck_play(i, on),
+            Cmd::BeatToggle => self.set_beat(!self.beat_on),
             Cmd::DeckSeek(i, f) => {
                 if let Some(s) = &self.decks[i].song {
                     self.decks[i].pos = (f.clamp(0.0, 1.0) as f64) * s.frames() as f64;
@@ -643,7 +675,7 @@ impl Engine {
             let cfg = &self.cfg.decks[i];
             let step = song.sr as f64 / sr as f64;
             let frames = song.frames() as f64;
-            let target = if cfg.mute { 0.0 } else { cfg.vol * cfg.vol * 0.9 };
+            let target = if cfg.mute { 0.0 } else { vol_gain(cfg.vol) * 0.56 };
             let (mut eq, mut filt, mut rev, mut dly) = ([1.0f32; 3], 0.5f32, 0.0f32, 0.0f32);
             for r in 0..3 {
                 let v = cfg.knob[r];
@@ -721,10 +753,54 @@ impl Engine {
         for s in &mut self.mono_stack {
             s.clear();
         }
+        self.beat_on = false;
+        self.deck_status.beat_step.store(-1, Ordering::Relaxed);
     }
 
     fn hit_pad(&mut self, i: usize, vel: f32) {
         let Some(p) = self.cfg.pads.get(i).copied() else { return };
+        self.trigger_drum(p, i, vel);
+    }
+
+    /// Beat an/aus. Läuft er schon, bleibt er im Takt (Stilwechsel ohne Holpern).
+    fn set_beat(&mut self, on: bool) {
+        if on && !self.beat_on {
+            self.beat_step = 0;
+            self.beat_wait = 0.0;
+        }
+        self.beat_on = on;
+        if !on {
+            self.deck_status.beat_step.store(-1, Ordering::Relaxed);
+        }
+    }
+
+    /// Beat: pro Audio-Block prüfen, ob ein neuer Sechzehntel-Schritt fällig ist.
+    /// Genauigkeit: ein Block (32 Samples ≈ 0,7 ms). Allokiert nichts.
+    fn beat_tick(&mut self, n: usize) {
+        if !self.beat_on {
+            return;
+        }
+        let step_len = self.sr as f64 * 60.0 / self.cfg.beat.bpm.clamp(BPM_MIN, BPM_MAX) as f64 / 4.0;
+        while self.beat_wait < n as f64 {
+            let st = &BEAT_STYLES[self.cfg.beat.style.min(BEAT_STYLES.len() - 1)];
+            let vol = self.cfg.beat.vol;
+            for t in st.tracks {
+                let pat = t.pat.as_bytes();
+                let Some(vel) = beat_vel(pat[self.beat_step % pat.len()]) else { continue };
+                let mut pad = Pad::new(t.kind);
+                pad.level = vol; // Kurve kommt in trigger_drum (vol_gain)
+                pad.decay = t.decay;
+                pad.tune = t.tune;
+                self.trigger_drum(pad, usize::MAX, vel);
+            }
+            self.deck_status.beat_step.store(self.beat_step as i32, Ordering::Relaxed);
+            self.beat_step = (self.beat_step + 1) % BEAT_LOOP;
+            self.beat_wait += step_len;
+        }
+        self.beat_wait -= n as f64;
+    }
+
+    fn trigger_drum(&mut self, p: Pad, i: usize, vel: f32) {
         if p.kind == DrumKind::Off {
             return;
         }
@@ -756,7 +832,7 @@ impl Engine {
             len: drum_len(p.kind, dm),
             ratio: 2f32.powf(p.tune / 12.0),
             dm,
-            amp: (0.3 + 0.7 * vel) * p.level * 1.2 * match p.kind {
+            amp: (0.3 + 0.7 * vel) * vol_gain(p.level) * 0.94 * match p.kind {
                 DrumKind::Impact | DrumKind::Riser | DrumKind::Drop | DrumKind::Rumble => 0.6,
                 _ => 1.0,
             },
@@ -932,7 +1008,7 @@ impl Engine {
             let w = p[WIDTH];
             let wa = 0.5 + 0.5 * w;
             let wb = 0.5 - 0.5 * w;
-            let vol = (1.4 * p[VOLUME]).powi(2) * (0.35 + 0.65 * v.vel) * 0.9;
+            let vol = vol_gain(p[VOLUME]) * 1.4 * (0.35 + 0.65 * v.vel) * 0.9;
             let (sd, srv) = (p[DELAY] * p[DELAY], p[REVERB] * p[REVERB]);
             let (w1, w2) = (snd.wave1, snd.wave2);
             for i in 0..n {
@@ -986,10 +1062,12 @@ impl Engine {
     /// Füllt einen interleaved Puffer.
     pub fn render(&mut self, out: &mut [f32], channels: usize) {
         let frames = out.len() / channels;
-        let master = self.cfg.master * self.cfg.master * 1.5;
+        let master = vol_gain(self.cfg.master);
+        self.delay.set_bpm(self.cfg.beat.bpm, self.sr);
         let mut f = 0;
         while f < frames {
             let n = CHUNK.min(frames - f);
+            self.beat_tick(n);
             self.render_chunk(n);
             self.render_decks(n);
             for i in 0..n {
@@ -1118,10 +1196,67 @@ mod rec_tests {
         println!("events {:?}", evs);
         assert_eq!(evs.iter().filter(|x| x.on).count(), 3);
         let names: [String; 16] = std::array::from_fn(|i| format!("ch{i}"));
-        let t = crate::rec::save(&r, &evs, &names).unwrap();
+        let t = crate::rec::save(&r, &evs, &names, 122.0).unwrap();
         println!("take {:?} {:.2}s notes {}", t.wav, t.seconds, t.notes);
         assert!(t.seconds > 0.8 && t.seconds < 4.0);
         std::env::var("KEEP_TAKE").is_err().then(|| { let _ = std::fs::remove_file(&t.wav); if let Some(m) = &t.mid { let _ = std::fs::remove_file(m); } });
         if let Some(m) = &t.mid { println!("MID {}", m.display()); }
+    }
+
+    #[test]
+    fn beat_plays_in_time() {
+        for st in BEAT_STYLES {
+            for t in st.tracks {
+                assert!(matches!(t.pat.len(), 16 | 32 | 64), "{}: {}", st.name(), t.pat);
+                assert!(t.pat.bytes().all(|c| c == b'.' || beat_vel(c).is_some()), "{}: {}", st.name(), t.pat);
+            }
+        }
+        let r = Arc::new(Recorder::new());
+        let (tx, rx) = crossbeam_channel::bounded(1000);
+        let mut cfg = Config::default();
+        cfg.beat.style = BEAT_STYLES.iter().position(|s| s.names.0 == "Techno").unwrap();
+        let mut e = Engine::new(48000.0, cfg, Arc::new(Scope::new()));
+        e.attach_recorder(r, tx);
+        e.handle(Cmd::BeatToggle);
+        // genau ein Takt (16 Sechzehntel) im Standard-Tempo, minus ein Block, damit Schritt 1 des 2. Takts fehlt
+        let bar = (48000.0 * 60.0 / DEFAULT_BPM * 4.0) as usize;
+        let mut buf = vec![0.0f32; 64];
+        for _ in 0..(bar - 64) / 32 {
+            e.render(&mut buf, 2);
+        }
+        let evs: Vec<RecEv> = rx.try_iter().collect();
+        let kicks: Vec<u64> = evs.iter().filter(|x| x.note == 36).map(|x| x.frame).collect();
+        println!("techno: {} hits, kicks at {:?}", evs.len(), kicks);
+        assert_eq!(kicks.len(), 4);
+        let beat = bar as u64 / 4;
+        for (k, f) in kicks.iter().enumerate() {
+            assert!((*f as i64 - k as i64 * beat as i64).abs() <= 32, "kick {k} at {f}");
+        }
+        let techno = BEAT_STYLES.iter().position(|s| s.names.0 == "Techno").unwrap();
+        let hits = BEAT_STYLES[techno].tracks.iter().map(|t| t.pat.chars().filter(|c| *c != '.').count()).sum::<usize>();
+        assert_eq!(evs.len(), hits);
+        e.handle(Cmd::Panic);
+        assert_eq!(e.deck_status.beat(), None);
+        // Beat-Tasten: C2 = Stil 1, D2 = Stil 2, E2 = Stopp
+        let mut cfg = e.cfg.clone();
+        cfg.beat_keys[36] = 1;
+        cfg.beat_keys[38] = 2;
+        cfg.beat_keys[40] = BEAT_KEY_STOP;
+        e.handle(Cmd::Config(Box::new(cfg)));
+        let press = |e: &mut Engine, n: u8| {
+            e.handle(Cmd::Note { ch: 0, note: n, vel: 100, on: true });
+            e.handle(Cmd::Note { ch: 0, note: n, vel: 0, on: false });
+            e.render(&mut [0.0; 64], 2);
+        };
+        press(&mut e, 36);
+        assert!(e.beat_on && e.cfg.beat.style == 1);
+        press(&mut e, 38);
+        assert!(e.beat_on && e.cfg.beat.style == 2, "wechseln");
+        press(&mut e, 38);
+        assert!(!e.beat_on, "gleiche Taste nochmal = stopp");
+        press(&mut e, 36);
+        press(&mut e, 40);
+        assert!(!e.beat_on, "Stopp-Taste");
+        assert!(e.voices.iter().all(|v| !v.active()), "Beat-Tasten spielen keinen Synth-Ton");
     }
 }

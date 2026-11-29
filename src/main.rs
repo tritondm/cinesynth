@@ -1,6 +1,9 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod engine;
 mod io;
+mod lang;
 mod model;
+mod paths;
 mod rec;
 mod song;
 mod theme;
@@ -17,6 +20,7 @@ use model::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use theme::Theme;
+use lang::l;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Sel {
@@ -76,6 +80,9 @@ struct App {
     preset_name: String,
     unsaved: bool,
     last_save: Instant,
+    rng: u64,
+    /// Zeitpunkte der letzten „Tap“-Klicks (Tempo antippen)
+    taps: Vec<f64>,
 }
 
 const BOLD: &str = "bold";
@@ -104,6 +111,7 @@ impl App {
         recorder: Arc<Recorder>,
         rec_rx: Receiver<RecEv>,
     ) -> Self {
+        lang::set_en(cfg.english);
         let theme = theme::load();
         theme.apply(&cc.egui_ctx);
         let mut midi = Midi::new(tx.clone(), tx_ev, cc.egui_ctx.clone());
@@ -158,6 +166,8 @@ impl App {
             preset_name: String::new(),
             unsaved: false,
             last_save: Instant::now(),
+            taps: vec![],
+            rng: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1,
         };
         for i in 0..NUM_DECKS {
             if let Some(path) = app.cfg.decks[i].path.clone() {
@@ -243,17 +253,18 @@ impl App {
             return;
         }
         self.saving = true;
-        let mut names: [String; 16] = std::array::from_fn(|c| format!("Kanal {}", c + 1));
+        let mut names: [String; 16] = std::array::from_fn(|c| lf!("Kanal {}", "Channel {}", c + 1));
         for s in 0..NUM_SOUNDS {
             names[rec::sound_channel(s) as usize] = self.cfg.sounds[s].name.clone();
         }
         names[9] = "Drums (Pads)".into();
         let evs: Vec<RecEv> = self.rec_events.iter().copied().collect();
         let r = self.recorder.clone();
+        let bpm = self.cfg.beat.bpm;
         let tx = self.save_tx.clone();
         let ctx = self.midi.ctx();
         std::thread::spawn(move || {
-            let _ = tx.send(rec::save(&r, &evs, &names));
+            let _ = tx.send(rec::save(&r, &evs, &names, bpm));
             ctx.request_repaint();
         });
     }
@@ -272,8 +283,8 @@ impl App {
             self.toast = Some(match r {
                 Ok(t) => {
                     let name = t.wav.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-                    let midi = if t.mid.is_some() { format!(" + MIDI ({} Noten)", t.notes) } else { String::new() };
-                    (format!("✓ Gespeichert: {name}  ·  {} WAV{midi}", mmss(t.seconds)), true, Instant::now(), Some(rec::out_dir()))
+                    let midi = if t.mid.is_some() { lf!(" + MIDI ({} Noten)", " + MIDI ({} notes)", t.notes) } else { String::new() };
+                    (lf!("✓ Gespeichert: {}  ·  {} WAV{}", "✓ Saved: {}  ·  {} WAV{}", name, mmss(t.seconds), midi), true, Instant::now(), Some(rec::out_dir()))
                 }
                 Err(e) => (e, false, Instant::now(), None),
             });
@@ -297,6 +308,42 @@ impl App {
             .rem_euclid(self.song_list.len() as i32) as usize;
         let p = self.song_list[idx].clone();
         self.load_deck(i, p);
+    }
+
+    /// Zufallszahl 0..n (xorshift, reicht für den Würfel)
+    fn rand(&mut self, n: usize) -> usize {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng % n.max(1) as u64) as usize
+    }
+    fn rand_f(&mut self) -> f32 {
+        self.rand(10_000) as f32 / 10_000.0
+    }
+
+    /// 🎲 für Tasten: zufälliger Werks-Sound, leicht abgewandelt.
+    fn dice_sound(&mut self, lo: u8, hi: u8) {
+        let cur = self.cfg.keymap[lo as usize];
+        let cur_name = if cur >= 0 { self.cfg.sounds[cur as usize].name.trim_end_matches(" 🎲").to_string() } else { String::new() };
+        let pool: Vec<Sound> = factory_presets().into_iter().filter(|s| s.name != "Init" && s.name != cur_name).collect();
+        let mut snd = pool[self.rand(pool.len())].clone();
+        for p in [CUTOFF, DETUNE, REVERB, DELAY, LFO_CUT, F_DECAY, WIDTH] {
+            let d = (self.rand_f() - 0.5) * 0.24;
+            snd.params[p] = (snd.params[p] + d).clamp(0.0, 1.0);
+        }
+        snd.name = format!("{} 🎲", snd.name);
+        if let Some(slot) = self.cfg.assign_range(lo, hi, Some(&snd)) {
+            self.set_focus(slot);
+        }
+    }
+
+    /// 🎲 für ein Pad: zufälliger anderer Drum-Sound.
+    fn dice_pad(&mut self, i: usize) {
+        let cur = self.cfg.pads[i].kind;
+        let pool: Vec<DrumKind> = DrumKind::ALL.into_iter().filter(|&k| k != DrumKind::Off && k != cur).collect();
+        let k = pool[self.rand(pool.len())];
+        self.cfg.pads[i] = Pad { kind: k, reverb: k.default_reverb(), ..self.cfg.pads[i] };
+        self.audition = Some(i);
     }
 
     fn set_focus(&mut self, f: usize) {
@@ -371,6 +418,10 @@ impl App {
                 }
                 self.held[note as usize] = on;
                 if on {
+                    if let Some(b) = self.cfg.beat_key(note) {
+                        let playing = self.deck_status.beat().is_some();
+                        self.cfg.apply_beat_key(b, playing); // Start/Stopp macht die Engine
+                    }
                     if note < self.view_base || note > self.view_base + 24 {
                         self.view_base = ((note / 12) * 12).min(103);
                     }
@@ -451,6 +502,10 @@ impl App {
         if !typing && ctx.input(|i| i.key_pressed(Key::R)) {
             self.keep_take();
         }
+        // Leertaste = Beat. Vorher „verbrauchen“, damit kein fokussierter Knopf mitklickt.
+        if !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
+            let _ = self.tx.send(Cmd::BeatToggle);
+        }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.sel = Sel::None;
             self.learn = None;
@@ -481,17 +536,27 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("◆").color(t.accent).font(bold(18.0)));
             ui.label(RichText::new("cinesynth").font(bold(18.0)));
-            ui.add_space(14.0);
+            ui.add_space(8.0);
+            let en = self.cfg.english;
+            let lang_btn = ui.add(Button::new(RichText::new(if en { "EN" } else { "DE" }).font(bold(12.0))).corner_radius(6).min_size(vec2(34.0, 24.0)));
+            if lang_btn
+                .on_hover_text(if en { "Language: English → click for German (Deutsch)" } else { "Sprache: Deutsch → klicken für Englisch (English)" })
+                .clicked()
+            {
+                self.cfg.english = !en;
+                lang::set_en(self.cfg.english);
+            }
+            ui.add_space(8.0);
 
             // Geräte-Menü
             let connected: Vec<String> = self.midi.conns.iter().map(|(n, _)| short_port(n)).collect();
             let (dot, txt, col) = if connected.is_empty() {
-                ("○", "kein Controller".to_string(), t.red)
+                ("○", l("kein Controller", "no controller").to_string(), t.red)
             } else {
                 ("●", connected.join(" · "), t.green)
             };
             ui.menu_button(RichText::new(format!("{dot} {txt}")).color(col), |ui| {
-                ui.label(RichText::new("MIDI-Eingänge").color(t.fg_dim));
+                ui.label(RichText::new(l("MIDI-Eingänge", "MIDI inputs")).color(t.fg_dim));
                 for name in Midi::port_names() {
                     if name.contains("cinesynth") {
                         continue;
@@ -502,40 +567,40 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button("⟳ Pads einlernen").clicked() {
+                if ui.button(l("⟳ Pads einlernen", "⟳ Learn pads")).clicked() {
                     self.start_learn();
                     ui.close();
                 }
                 match &self.audio {
-                    Ok(a) => ui.label(RichText::new(format!("Audio läuft · {}", a.info)).color(t.fg_dim)),
-                    Err(e) => ui.label(RichText::new(format!("Audio-Fehler: {e}")).color(t.red)),
+                    Ok(a) => ui.label(RichText::new(lf!("Audio läuft · {}", "Audio running · {}", a.info)).color(t.fg_dim)),
+                    Err(e) => ui.label(RichText::new(lf!("Audio-Fehler: {}", "Audio error: {}", e)).color(t.red)),
                 };
             });
             if self.audio.is_err() {
-                ui.label(RichText::new("Audio-Fehler").color(t.red));
+                ui.label(RichText::new(l("Audio-Fehler", "Audio error")).color(t.red));
             }
             ui.add_space(6.0);
             let mm = self.cfg.show_midimix;
-            if chip_small(ui, t, if mm { "MIDImix  an" } else { "MIDImix  aus" }, mm, t.accent).on_hover_text("MIDImix-Mischpult mit 8 Lied-Spuren ein-/ausblenden").clicked() {
+            if chip_small(ui, t, if mm { l("MIDImix  an", "MIDImix  on") } else { l("MIDImix  aus", "MIDImix  off") }, mm, t.accent).on_hover_text(l("MIDImix-Mischpult mit 8 Lied-Spuren ein-/ausblenden", "Show/hide the MIDImix mixer with 8 song tracks")).clicked() {
                 self.cfg.show_midimix = !mm;
                 if mm && matches!(self.sel, Sel::Deck(_)) {
                     self.sel = Sel::None;
                 }
             }
-            if self.learn.is_some() && ui.button(RichText::new("✕ Einlernen abbrechen").color(t.yellow)).clicked() {
+            if self.learn.is_some() && ui.button(RichText::new(l("✕ Einlernen abbrechen", "✕ Cancel learning")).color(t.yellow)).clicked() {
                 self.learn = None;
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(Button::new(RichText::new("■").color(t.red)).min_size(vec2(32.0, 30.0)))
-                    .on_hover_text("Panik: alle Töne sofort aus")
+                    .on_hover_text(l("Panik: alle Töne sofort aus", "Panic: stop all sounds now"))
                     .clicked()
                 {
                     let _ = self.tx.send(Cmd::Panic);
                 }
                 ui.add_space(4.0);
-                let keep_txt = if self.saving { "… speichert" } else { "●  Behalten" };
+                let keep_txt = if self.saving { l("… speichert", "… saving") } else { l("●  Behalten", "●  Keep") };
                 let keep = ui.add(
                     Button::new(RichText::new(keep_txt).font(bold(15.0)).color(t.bg))
                         .fill(t.red)
@@ -543,19 +608,25 @@ impl App {
                         .min_size(vec2(130.0, 30.0)),
                 );
                 if keep
-                    .on_hover_text(format!(
+                    .on_hover_text(lf!(
                         "Speichert, was du in den letzten {} Minuten gespielt hast:\nWAV (Klang) + MIDI (Noten, für Renoise).\nAuch: Taste R oder SOLO am MIDImix.",
+                        "Saves what you played in the last {} minutes:\nWAV (audio) + MIDI (notes, for Renoise).\nAlso: key R or SOLO on the MIDImix.",
                         rec::MINUTES
                     ))
                     .clicked()
                 {
                     self.keep_take();
                 }
+                if ui.available_width() < 330.0 {
+                    return;
+                }
                 ui.add_space(10.0);
-                ui.add(Slider::new(&mut self.cfg.master, 0.0..=1.0).show_value(false).trailing_fill(true));
+                ui.add(Slider::new(&mut self.cfg.master, 0.0..=1.0).show_value(false).trailing_fill(true)).on_hover_text(format!("{} · {}", l("Gesamtlautstärke von allem", "Overall volume of everything"), vol_db_text(self.cfg.master)));
                 ui.label(RichText::new("Master").color(t.fg_dim));
-                ui.add_space(10.0);
-                self.scope_ui(ui);
+                if ui.available_width() > 260.0 {
+                    ui.add_space(10.0);
+                    self.scope_ui(ui);
+                }
             });
         });
         // Meldung nach dem Speichern
@@ -563,10 +634,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(msg).color(if ok { t.green } else { t.yellow }).font(bold(13.0)));
                 if let Some(d) = dir {
-                    if ui.small_button("Ordner öffnen").clicked() {
-                        let _ = std::process::Command::new("xdg-open").arg(d).spawn();
+                    if ui.small_button(l("Ordner öffnen", "Open folder")).clicked() {
+                        paths::open_folder(&d);
                     }
-                    ui.label(RichText::new("· MIDI-Datei einfach in Renoise ziehen").color(t.fg_dim));
+                    ui.label(RichText::new(l("· MIDI-Datei einfach in Renoise ziehen", "· just drag the MIDI file into Renoise")).color(t.fg_dim));
                 }
                 if ui.small_button("✕").clicked() {
                     self.toast = None;
@@ -577,7 +648,8 @@ impl App {
 
     fn scope_ui(&self, ui: &mut Ui) {
         let t = self.theme;
-        let (rect, _) = ui.allocate_exact_size(vec2(240.0, 34.0), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(vec2(240.0, 34.0), Sense::hover());
+        resp.on_hover_text(l("So sieht dein Klang gerade aus (Oszilloskop)", "What your sound looks like right now (oscilloscope)"));
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 6.0, t.bg_darker);
         let s = self.scope.read(1400);
@@ -614,32 +686,33 @@ impl App {
         let ef = if self.edit { t.yellow } else if er.hovered() { t.selection } else { t.bg_light };
         p.rect_filled(edit_r, 8.0, ef);
         p.text(edit_r.center(), Align2::CENTER_CENTER, "EDIT", bold(20.0), if self.edit { t.bg } else { t.fg });
-        if er.on_hover_text("Bearbeiten an/aus (Taste E)").clicked() {
+        if er.on_hover_text(l("Bearbeiten an/aus (Taste E)", "Edit on/off (key E)")).clicked() {
             self.edit = !self.edit;
         }
 
-        let small_btn = |ui: &mut Ui, rr: Rect, id: &str, txt: &str, on: bool| -> bool {
-            let resp = ui.interact(rr, ui.scope_id().with(id), Sense::click());
+        let small_btn = |ui: &mut Ui, rr: Rect, id: &str, txt: &str, on: bool, tip: &str| -> bool {
+            let resp = ui.interact(rr, ui.scope_id().with(id), Sense::click()).on_hover_text(tip);
             let f = if on { t.accent } else if resp.hovered() { t.selection } else { t.bg_light };
             p.rect_filled(rr, 6.0, f);
-            p.text(rr.center(), Align2::CENTER_CENTER, txt, reg(12.0), if on { t.bg } else { t.fg });
+            p.text(rr.center(), Align2::CENTER_CENTER, txt, reg((w * 0.0105).clamp(8.0, 12.0)), if on { t.bg } else { t.fg });
             resp.clicked()
         };
-        if small_btn(ui, r(0.025, 0.21, 0.092, 0.28), "octdn", "◀ OKT", false) {
+        if small_btn(ui, r(0.025, 0.21, 0.092, 0.28), "octdn", "◀ OCT", false, l("Bild der Tastatur eine Oktave nach links schieben (tiefere Töne sehen)", "Shift the keyboard view one octave left (see lower notes)")) {
             self.view_base = self.view_base.saturating_sub(12);
         }
-        if small_btn(ui, r(0.098, 0.21, 0.165, 0.28), "octup", "OKT ▶", false) {
+        if small_btn(ui, r(0.098, 0.21, 0.165, 0.28), "octup", "OCT ▶", false, l("Bild der Tastatur eine Oktave nach rechts schieben (höhere Töne sehen)", "Shift the keyboard view one octave right (see higher notes)")) {
             self.view_base = (self.view_base + 12).min(96);
         }
-        if small_btn(ui, r(0.025, 0.30, 0.092, 0.37), "banka", "BANK A", self.bank == 0) {
+        if small_btn(ui, r(0.025, 0.30, 0.092, 0.37), "banka", "BANK A", self.bank == 0, l("Pads 1–8 der Bank A zeigen (am MPK: Taste BANK A)", "Show pads 1–8 of bank A (on the MPK: BANK A button)")) {
             self.bank = 0;
         }
-        if small_btn(ui, r(0.098, 0.30, 0.165, 0.37), "bankb", "BANK B", self.bank == 1) {
+        if small_btn(ui, r(0.098, 0.30, 0.165, 0.37), "bankb", "BANK B", self.bank == 1, l("Pads 1–8 der Bank B zeigen – 8 weitere Drum-Sounds (am MPK: Taste BANK B)", "Show pads 1–8 of bank B – 8 more drum sounds (on the MPK: BANK B button)")) {
             self.bank = 1;
         }
         // Joystick
         let jr = Rect::from_center_size(r(0.025, 0.39, 0.165, 0.50).center(), vec2(h * 0.11, h * 0.11));
-        let jresp = ui.interact(jr, ui.scope_id().with("joy"), Sense::click());
+        let jresp = ui.interact(jr, ui.scope_id().with("joy"), Sense::click())
+            .on_hover_text(l("Joystick: links/rechts = Ton nach unten/oben ziehen · nach oben = Ton zittern lassen", "Joystick: left/right = bend the note down/up · up = make the note tremble"));
         let jsel = self.sel == Sel::Joy;
         p.rect(jr, 8.0, t.bg_dark, Stroke::new(if jsel { 2.0 } else { 1.0 }, if jsel { t.yellow } else { t.bg_light }), StrokeKind::Inside);
         let jp = jr.center() + vec2(self.bend * jr.width() * 0.4, -self.modw * jr.height() * 0.4);
@@ -661,6 +734,12 @@ impl App {
             let y0 = py0 + row * (ph + gap * 1.6);
             let pr = r(x0, y0, x0 + pw, y0 + ph);
             let resp = ui.interact(pr, ui.scope_id().with(("pad", i)), Sense::click());
+            let resp = if resp.hovered() {
+                let k = self.cfg.pads[i].kind;
+                resp.on_hover_text(lf!("{} – {}\nKlick = anhören und auswählen\nAnderen Sound: unten aussuchen oder 🎲 würfeln", "{} – {}\nClick = listen and select\nOther sound: pick one below or roll 🎲", k.name(), k.hint()))
+            } else {
+                resp
+            };
             let flash = (1.0 - (now - self.pad_flash[i]) as f32 / 0.25).clamp(0.0, 1.0);
             let pad = self.cfg.pads[i];
             let base = if pad.kind == DrumKind::Off { t.bg_dark } else { t.bg_light };
@@ -672,7 +751,7 @@ impl App {
             p.text(pr.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, format!("PAD {}", j + 1), reg(11.0), t.fg_dim);
             let label_col = if flash > 0.5 { t.bg } else if pad.kind == DrumKind::Off { t.fg_dim } else { t.fg };
             if target {
-                p.text(pr.center(), Align2::CENTER_CENTER, "HIER", bold(16.0), t.fg);
+                p.text(pr.center(), Align2::CENTER_CENTER, l("HIER", "HERE"), bold(16.0), t.fg);
             } else {
                 p.text(pr.center(), Align2::CENTER_CENTER, pad.kind.name(), bold(15.0), label_col);
             }
@@ -701,6 +780,12 @@ impl App {
             let hit = Rect::from_center_size(c + vec2(0.0, rad * 0.4), vec2(rad * 2.6, rad * 3.0));
             let resp = ui.interact(hit, ui.scope_id().with(("knob", k)), Sense::click_and_drag());
             let pidx = self.cfg.knobs[k];
+            let resp = if resp.hovered() && !resp.dragged() {
+                let info = &PARAMS[pidx];
+                resp.on_hover_text(lf!("K{} → {} von „{}“\n{}\nZiehen = drehen · Klick = anderen Regler auf diesen Knob legen", "K{} → {} of \"{}\"\n{}\nDrag = turn · Click = put a different control on this knob", k + 1, info.name(), self.cfg.sounds[focus_sound].name, info.help()))
+            } else {
+                resp
+            };
             let val = &mut self.cfg.sounds[focus_sound].params[pidx];
             if resp.dragged() {
                 let d = resp.drag_delta();
@@ -713,7 +798,9 @@ impl App {
             let sel = self.sel == Sel::Knob(k);
             let color = t.sound_color(focus_sound);
             draw_knob(&p, c, rad, *val, color, t, sel, flash);
-            p.text(c + vec2(0.0, rad + 14.0), Align2::CENTER_CENTER, PARAMS[pidx].name, reg(12.0), t.fg);
+            let name = PARAMS[pidx].name();
+            let fit = (0.0975 * w * 0.92 / (name.chars().count() as f32 * 0.62)).clamp(8.0, 12.0);
+            p.text(c + vec2(0.0, rad + 14.0), Align2::CENTER_CENTER, name, reg(fit), t.fg);
             p.text(c - vec2(rad + 2.0, rad + 2.0), Align2::LEFT_TOP, format!("K{}", k + 1), reg(10.0), t.fg_dim);
             if resp.hovered() || resp.dragged() {
                 p.text(c, Align2::CENTER_CENTER, display(pidx, *val), reg(10.0), t.fg);
@@ -741,17 +828,39 @@ impl App {
         // Zonen-Leiste über den Tasten
         let zy0 = o.y + 0.545 * h;
         let zy1 = o.y + 0.60 * h;
+        // Zone = Sound-Index, oder 100+Beat bzw. 99 = Beat-Stopp
+        let zone = |n: u8| -> i16 {
+            match self.cfg.beat_key(n) {
+                Some(b) if b >= 0 => 100 + b as i16,
+                Some(_) => 99,
+                None => self.cfg.keymap[n as usize] as i16,
+            }
+        };
+        let playing_beat = self.deck_status.beat().map(|_| self.cfg.beat.style);
         let mut i = 0;
         while i < notes.len() {
+            let z = zone(notes[i]);
             let s = self.cfg.keymap[notes[i] as usize];
             let mut j = i;
-            while j + 1 < notes.len() && self.cfg.keymap[notes[j + 1] as usize] == s {
+            while j + 1 < notes.len() && zone(notes[j + 1]) == z {
                 j += 1;
             }
             let x0 = key_rect(notes[i]).left().max(kr.left());
             let x1 = key_rect(notes[j]).right().min(kr.right());
             let zr = Rect::from_min_max(pos2(x0 + 1.5, zy0), pos2(x1 - 1.5, zy1));
-            if s >= 0 {
+            if z >= 99 {
+                // Beat-Tasten: grün, pro Taste ein Kästchen mit Kurzname
+                for n in notes[i]..=notes[j] {
+                    let kr3 = key_rect(n);
+                    let br = Rect::from_min_max(pos2(kr3.left() + 1.5, zy0), pos2(kr3.right() - 1.5, zy1));
+                    let b = self.cfg.beat_key(n).unwrap_or(-1);
+                    let live = b >= 0 && playing_beat == Some(b as usize);
+                    p.rect_filled(br, 6.0, if live { t.green } else { mix(t.bg_darker, t.green, 0.3) });
+                    let label = if b >= 0 { BEAT_STYLES[b as usize].name() } else { l("■ Stopp", "■ Stop") };
+                    let short: String = label.chars().take(((br.width() / 6.5) as usize).max(2)).collect();
+                    p.text(br.center(), Align2::CENTER_CENTER, short, reg(10.0), if live { t.bg } else { t.fg });
+                }
+            } else if s >= 0 {
                 let c = t.sound_color(s as usize);
                 p.rect_filled(zr, 6.0, mix(t.bg_darker, c, 0.35));
                 p.rect_stroke(zr, 6.0, Stroke::new(1.0, c), StrokeKind::Inside);
@@ -759,7 +868,7 @@ impl App {
                 p.text(zr.center(), Align2::CENTER_CENTER, name, reg(12.0), t.fg);
             } else {
                 p.rect_stroke(zr, 6.0, Stroke::new(1.0, t.bg_light), StrokeKind::Inside);
-                p.text(zr.center(), Align2::CENTER_CENTER, "stumm", reg(11.0), t.fg_dim);
+                p.text(zr.center(), Align2::CENTER_CENTER, l("stumm", "muted"), reg(11.0), t.fg_dim);
             }
             i = j + 1;
         }
@@ -768,9 +877,10 @@ impl App {
         for &n in notes.iter().filter(|&&n| !is_black(n)) {
             let kr2 = key_rect(n).shrink2(vec2(1.0, 0.0));
             let s = self.cfg.keymap[n as usize];
-            let c = if s >= 0 { t.sound_color(s as usize) } else { t.fg_dim };
+            let beat = self.cfg.beat_key(n).is_some();
+            let c = if beat { t.green } else if s >= 0 { t.sound_color(s as usize) } else { t.fg_dim };
             let pressed = self.held[n as usize] || self.mouse_note == Some(n);
-            let fill = if pressed { c } else if s >= 0 { mix(t.fg_light, c, 0.28) } else { mix(t.fg_light, t.bg, 0.55) };
+            let fill = if pressed { c } else if beat || s >= 0 { mix(t.fg_light, c, 0.28) } else { mix(t.fg_light, t.bg, 0.55) };
             p.rect_filled(kr2, CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }, fill);
             if in_sel(n) {
                 p.rect_stroke(kr2, CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }, Stroke::new(3.0, t.yellow), StrokeKind::Inside);
@@ -782,7 +892,7 @@ impl App {
         for &n in notes.iter().filter(|&&n| is_black(n)) {
             let kr2 = key_rect(n);
             let s = self.cfg.keymap[n as usize];
-            let c = if s >= 0 { t.sound_color(s as usize) } else { t.fg_dim };
+            let c = if self.cfg.beat_key(n).is_some() { t.green } else if s >= 0 { t.sound_color(s as usize) } else { t.fg_dim };
             let pressed = self.held[n as usize] || self.mouse_note == Some(n);
             let fill = if pressed { c } else { mix(t.bg_darker, c, 0.30) };
             p.rect_filled(kr2, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, fill);
@@ -793,6 +903,11 @@ impl App {
 
         // Maus auf der Tastatur
         let kresp = ui.interact(kr, ui.scope_id().with("keys"), Sense::click_and_drag());
+        let kresp = if kresp.hovered() && !kresp.is_pointer_button_down_on() {
+            kresp.on_hover_text(l("Klick = Ton spielen und Tasten auswählen · Shift+Klick = Bereich\nDie farbige Leiste zeigt, welcher Sound wo liegt", "Click = play a note and select keys · Shift+click = range\nThe coloured bar shows which sound is where"))
+        } else {
+            kresp
+        };
         let note_at = |pos: Pos2| -> Option<u8> {
             notes.iter().copied().filter(|&n| is_black(n)).find(|&n| key_rect(n).contains(pos))
                 .or_else(|| notes.iter().copied().filter(|&n| !is_black(n)).find(|&n| key_rect(n).contains(pos)))
@@ -806,6 +921,10 @@ impl App {
                         let _ = self.tx.send(Cmd::Note { ch: 0, note: old, vel: 0, on: false });
                     }
                     let _ = self.tx.send(Cmd::Note { ch: 0, note: n, vel: 100, on: true });
+                    if let Some(b) = self.cfg.beat_key(n) {
+                        let playing = self.deck_status.beat().is_some();
+                        self.cfg.apply_beat_key(b, playing);
+                    }
                     let k = self.cfg.keymap[n as usize];
                     if k >= 0 {
                         self.focus = k as usize;
@@ -825,6 +944,104 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------ Beat-Leiste
+
+    fn beat_bar(&mut self, ui: &mut Ui) {
+        let t = self.theme;
+        let step = self.deck_status.beat();
+        let on = step.is_some();
+        let w = ui.available_width().min(1200.0);
+        Frame::new()
+            .fill(t.bg_darker)
+            .stroke(Stroke::new(if on { 2.0 } else { 1.5 }, if on { t.green } else { t.bg_light }))
+            .corner_radius(16)
+            .inner_margin(Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.set_width(w - 32.0);
+                ui.horizontal_wrapped(|ui| {
+                    let (txt, fill, fg) = if on { (l("■  Beat stoppen", "■  Stop beat"), t.green, t.bg) } else { (l("▶  Beat starten", "▶  Start beat"), t.bg_light, t.fg) };
+                    let b = ui.add(Button::new(RichText::new(txt).font(bold(16.0)).color(fg)).fill(fill).corner_radius(8).min_size(vec2(170.0, 38.0)));
+                    if b.on_hover_text(l("Startet einen fertigen Rhythmus – du spielst einfach dazu.\nAuch mit der Leertaste.", "Starts a ready-made rhythm – you just play along.\nAlso with the space bar.")).clicked() {
+                        let _ = self.tx.send(Cmd::BeatToggle);
+                    }
+                    ui.add_space(8.0);
+                    let mut pick = None;
+                    for (i, st) in BEAT_STYLES.iter().enumerate() {
+                        if chip_small(ui, t, st.name(), self.cfg.beat.style == i, t.green).on_hover_text(st.hint()).clicked() {
+                            pick = Some(i);
+                        }
+                    }
+                    if chip_small(ui, t, "🎲", false, t.green).on_hover_text(l("Zufälligen Rhythmus wählen", "Pick a random rhythm")).clicked() {
+                        let cur = self.cfg.beat.style;
+                        let r = self.rand(BEAT_STYLES.len() - 1);
+                        pick = Some(if r >= cur { r + 1 } else { r });
+                    }
+                    if let Some(i) = pick {
+                        self.cfg.beat.style = i;
+                        if !on {
+                            let _ = self.tx.send(Cmd::BeatToggle);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Tempo").color(t.fg_dim)).on_hover_text(l("Wie schnell alles läuft (Schläge pro Minute). Gilt für Beat, Echo und die MIDI-Aufnahme.", "How fast everything runs (beats per minute). Applies to the beat, echo and the MIDI recording."));
+                    let bpm = &mut self.cfg.beat.bpm;
+                    if ui.add(Button::new("−").min_size(vec2(26.0, 26.0))).on_hover_text(l("langsamer", "slower")).clicked() {
+                        *bpm = (*bpm - 1.0).max(BPM_MIN);
+                    }
+                    ui.add(DragValue::new(bpm).range(BPM_MIN..=BPM_MAX).speed(0.3).fixed_decimals(0).suffix(" BPM"))
+                        .on_hover_text(l("Ziehen oder anklicken und eine Zahl eintippen.\n90 = gemütlich · 122 = Techno · 140 = schnell", "Drag, or click and type a number.\n90 = relaxed · 122 = techno · 140 = fast"));
+                    if ui.add(Button::new("+").min_size(vec2(26.0, 26.0))).on_hover_text(l("schneller", "faster")).clicked() {
+                        *bpm = (*bpm + 1.0).min(BPM_MAX);
+                    }
+                    let tap = ui.add(Button::new("Tap").min_size(vec2(40.0, 26.0)))
+                        .on_hover_text(l("Im Takt mehrmals klicken – das Tempo passt sich an (z. B. an ein Lied)", "Click several times in time – the tempo follows (e.g. to match a song)"));
+                    if tap.clicked() {
+                        let now = ui.input(|i| i.time);
+                        if self.taps.last().is_some_and(|&l| now - l > 2.0) {
+                            self.taps.clear();
+                        }
+                        self.taps.push(now);
+                        if self.taps.len() > 5 {
+                            self.taps.remove(0);
+                        }
+                        if self.taps.len() >= 2 {
+                            let avg = (self.taps[self.taps.len() - 1] - self.taps[0]) / (self.taps.len() - 1) as f64;
+                            self.cfg.beat.bpm = ((60.0 / avg) as f32).clamp(BPM_MIN, BPM_MAX).round();
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(l("Lautstärke", "Volume")).color(t.fg_dim));
+                    ui.add(Slider::new(&mut self.cfg.beat.vol, 0.0..=1.0).show_value(false).trailing_fill(true)).on_hover_text(format!("{} · {}", l("Wie laut der Beat ist", "How loud the beat is"), vol_db_text(self.cfg.beat.vol)));
+                });
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    // 16 Lichter: jeder Kreis = eine Sechzehntel, 4 Gruppen = 4 Schläge
+                    let (rect, _) = ui.allocate_exact_size(vec2(16.0 * 22.0 + 3.0 * 8.0, 18.0), Sense::hover());
+                    let p = ui.painter_at(rect);
+                    let st = &BEAT_STYLES[self.cfg.beat.style];
+                    let nbars = st.bars();
+                    let bar = step.map(|s| s / BEAT_STEPS % nbars).unwrap_or(0);
+                    for i in 0..BEAT_STEPS {
+                        let x = rect.left() + 11.0 + i as f32 * 22.0 + (i / 4) as f32 * 8.0;
+                        let c = pos2(x, rect.center().y);
+                        let at = bar * BEAT_STEPS + i;
+                        let on_step = |tr: &BeatTrack| tr.pat.as_bytes()[at % tr.pat.len()] != b'.';
+                        let kick = st.tracks.iter().any(|tr| tr.kind == DrumKind::Kick && on_step(tr));
+                        let hit = st.tracks.iter().any(on_step);
+                        let base = if kick { mix(t.bg_light, t.green, 0.45) } else if hit { t.bg_light } else { t.bg_dark };
+                        let col = if step.map(|s| s % BEAT_STEPS) == Some(i) { t.green } else { base };
+                        p.circle_filled(c, if i % 4 == 0 { 7.0 } else { 5.5 }, col);
+                    }
+                    ui.add_space(12.0);
+                    if nbars > 1 {
+                        ui.label(RichText::new(lf!("Takt {}/{}", "Bar {}/{}", bar + 1, nbars)).color(if step.is_some() { t.green } else { t.fg_dim }).font(bold(13.0)))
+                            .on_hover_text(l("Dieser Beat ist mehrere Takte lang – z. B. kommt der Film-Schlag nur am Anfang", "This beat is several bars long – e.g. the film hit only comes at the start"));
+                    }
+                    ui.label(RichText::new(st.hint()).color(t.fg_dim));
+                });
+            });
+    }
+
     // ------------------------------------------------------------ MIDImix-Bild
 
     fn midimix(&mut self, ui: &mut Ui) {
@@ -840,7 +1057,7 @@ impl App {
         p.rect(rect, 16.0, t.bg_darker, Stroke::new(if self.edit { 2.5 } else { 1.5 }, border), StrokeKind::Inside);
         p.text(o + vec2(w * 0.985, h * 0.05), Align2::RIGHT_TOP, "MIDIMIX", bold(20.0), t.fg);
         if !connected {
-            p.text(o + vec2(w * 0.985, h * 0.12), Align2::RIGHT_TOP, "nicht verbunden", reg(11.0), t.red);
+            p.text(o + vec2(w * 0.985, h * 0.12), Align2::RIGHT_TOP, l("nicht verbunden", "not connected"), reg(11.0), t.red);
         }
         let (x0, x1) = (0.025, 0.80);
         let sw = (x1 - x0) / NUM_DECKS as f32;
@@ -923,13 +1140,13 @@ impl App {
             let nresp = ui.interact(name_r, ui.scope_id().with(("name", s)), Sense::click());
             p.rect_filled(name_r, 6.0, if nresp.hovered() { t.selection } else { t.bg_dark });
             let label = if self.loading[s] {
-                "lädt …".to_string()
+                l("lädt …", "loading …").to_string()
             } else if let Some(sg) = &self.songs[s] {
                 sg.name.clone()
             } else if self.load_err[s].is_some() {
-                "Fehler".to_string()
+                l("Fehler", "Error").to_string()
             } else {
-                format!("Spur {} leer", s + 1)
+                lf!("Spur {} leer", "Track {} empty", s + 1)
             };
             let max_chars = ((sw * w) / 7.5) as usize;
             let short: String = if label.chars().count() > max_chars { label.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…" } else { label };
@@ -953,8 +1170,8 @@ impl App {
             p.rect_filled(r, 5.0, mix(t.bg_light, c, 0.2));
             p.text(r.center(), Align2::CENTER_CENTER, txt, reg(10.0), t.fg_dim);
         };
-        small("BANK ◀ Lied", 0.25, t.orange);
-        small("BANK ▶ Lied", 0.33, t.orange);
+        small(l("BANK ◀ Lied", "BANK ◀ Song"), 0.25, t.orange);
+        small(l("BANK ▶ Lied", "BANK ▶ Song"), 0.33, t.orange);
         small("SOLO", 0.41, t.fg_dim);
         let ft = o.y + 0.50 * h;
         let fb = o.y + 0.90 * h;
@@ -978,24 +1195,24 @@ impl App {
         let col = t.sound_color(i);
         let playing = self.deck_status.is_playing(i);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("SPUR {}", i + 1)).font(bold(16.0)).color(t.accent));
+            ui.label(RichText::new(lf!("SPUR {}", "TRACK {}", i + 1)).font(bold(16.0)).color(t.accent));
             let name = self.songs[i].as_ref().map(|s| s.name.clone());
             match (&name, self.loading[i], &self.load_err[i]) {
-                (_, true, _) => ui.label(RichText::new("lädt …").color(t.yellow)),
-                (_, _, Some(e)) => ui.label(RichText::new(format!("Fehler: {e}")).color(t.red)),
+                (_, true, _) => ui.label(RichText::new(l("lädt …", "loading …")).color(t.yellow)),
+                (_, _, Some(e)) => ui.label(RichText::new(lf!("Fehler: {}", "Error: {}", e)).color(t.red)),
                 (Some(n), _, _) => ui.label(RichText::new(n).font(bold(16.0)).color(col)),
-                _ => ui.label(RichText::new("noch kein Lied: unten eins antippen oder eine Datei ins Fenster ziehen").color(t.fg_dim)),
+                _ => ui.label(RichText::new(l("noch kein Lied: unten eins antippen oder eine Datei ins Fenster ziehen", "no song yet: tap one below or drag a file into the window")).color(t.fg_dim)),
             };
         });
         if let Some(sg) = self.songs[i].clone() {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let txt = if playing { "■ Stop" } else { "▶ Start" };
+                let txt = if playing { "■ Stop" } else { "▶ Start" }; // gleich in beiden Sprachen
                 if ui.add(Button::new(RichText::new(txt).font(bold(14.0))).min_size(vec2(90.0, 32.0))).clicked() {
                     let _ = self.tx.send(Cmd::DeckToggle(i));
                 }
-                ui.checkbox(&mut self.cfg.decks[i].looped, "Endlos wiederholen");
-                ui.checkbox(&mut self.cfg.decks[i].mute, "Stumm");
+                ui.checkbox(&mut self.cfg.decks[i].looped, l("Endlos wiederholen", "Loop forever"));
+                ui.checkbox(&mut self.cfg.decks[i].mute, l("Stumm", "Mute"));
                 // Fortschritt + Springen
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 110.0, 20.0), Sense::click_and_drag());
                 let frac = (self.deck_status.frame(i) as f32 / sg.frames().max(1) as f32).clamp(0.0, 1.0);
@@ -1011,13 +1228,13 @@ impl App {
             });
         }
         ui.add_space(10.0);
-        ui.label(RichText::new("KNOBS DIESER SPUR (oben → unten)").color(t.fg_dim).font(reg(12.0)));
+        ui.label(RichText::new(l("KNOBS DIESER SPUR (oben → unten)", "KNOBS OF THIS TRACK (top → bottom)")).color(t.fg_dim).font(reg(12.0)));
         for r in 0..3 {
             ui.horizontal(|ui| {
                 let d = &mut self.cfg.decks[i];
                 let fx = d.fx[r];
                 let disp = fx.display(d.knob[r]);
-                knob(ui, t, &mut d.knob[r], fx.neutral(), ["oben", "Mitte", "unten"][r], disp, col);
+                knob(ui, t, &mut d.knob[r], fx.neutral(), [l("oben", "top"), l("Mitte", "middle"), l("unten", "bottom")][r], disp, col);
                 ui.vertical(|ui| {
                     ui.horizontal_wrapped(|ui| {
                         for f in Fx::ALL {
@@ -1034,17 +1251,17 @@ impl App {
         ui.add_space(10.0);
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("LIED WÄHLEN aus").color(t.fg_dim).font(reg(12.0)));
+            ui.label(RichText::new(l("LIED WÄHLEN aus", "CHOOSE A SONG from")).color(t.fg_dim).font(reg(12.0)));
             let r = ui.add(TextEdit::singleline(&mut self.cfg.song_dir).desired_width(320.0));
-            if r.lost_focus() || ui.button("⟳ neu einlesen").clicked() {
+            if r.lost_focus() || ui.button(l("⟳ neu einlesen", "⟳ rescan")).clicked() {
                 self.last_song_scan = Instant::now() - Duration::from_secs(60);
             }
-            if self.songs[i].is_some() && ui.button(RichText::new("Spur leeren").color(t.red)).clicked() {
+            if self.songs[i].is_some() && ui.button(RichText::new(l("Spur leeren", "Clear track")).color(t.red)).clicked() {
                 self.clear_deck(i);
             }
         });
         if self.song_list.is_empty() {
-            ui.label(RichText::new("Keine Lieder gefunden. Leg MP3/WAV/FLAC/OGG-Dateien in diesen Ordner oder zieh eine Datei direkt ins Fenster.").color(t.yellow));
+            ui.label(RichText::new(l("Keine Lieder gefunden. Leg MP3/WAV/FLAC/OGG-Dateien in diesen Ordner oder zieh eine Datei direkt ins Fenster.", "No songs found. Put MP3/WAV/FLAC/OGG files in this folder or drag a file straight into the window.")).color(t.yellow));
         }
         let cur = self.cfg.decks[i].path.clone();
         let mut pick = None;
@@ -1061,7 +1278,7 @@ impl App {
         if let Some(pth) = pick {
             self.load_deck(i, pth);
         }
-        ui.label(RichText::new("Tipp: BANK ◀ / ▶ am MIDImix wechselt das Lied der ausgewählten Spur.").color(t.fg_dim).font(reg(11.0)));
+        ui.label(RichText::new(l("Tipp: BANK ◀ / ▶ am MIDImix wechselt das Lied der ausgewählten Spur.", "Tip: BANK ◀ / ▶ on the MIDImix changes the song of the selected track.")).color(t.fg_dim).font(reg(11.0)));
     }
 
     // ------------------------------------------------------------ Editor
@@ -1070,9 +1287,9 @@ impl App {
         let t = self.theme;
         if let Some(i) = self.learn {
             let msg = if i == 8 {
-                "Bank A fertig! Jetzt am MPK die Taste BANK B drücken, dann Pad 1 anschlagen.".to_string()
+                l("Bank A fertig! Jetzt am MPK die Taste BANK B drücken, dann Pad 1 anschlagen.", "Bank A done! Now press BANK B on the MPK, then hit pad 1.").to_string()
             } else {
-                format!("PADS EINLERNEN: Schlag am MPK jetzt Bank {} · Pad {} an (das gelb blinkende).  Esc = abbrechen", if i < 8 { "A" } else { "B" }, i % 8 + 1)
+                lf!("PADS EINLERNEN: Schlag am MPK jetzt Bank {} · Pad {} an (das gelb blinkende).  Esc = abbrechen", "LEARNING PADS: now hit bank {} · pad {} on the MPK (the one blinking yellow).  Esc = cancel", if i < 8 { "A" } else { "B" }, i % 8 + 1)
             };
             card(ui, t, |ui| {
                 ui.label(RichText::new(msg).font(bold(16.0)).color(t.yellow));
@@ -1080,7 +1297,7 @@ impl App {
             return;
         }
         if self.edit {
-            ui.label(RichText::new("EDIT an: am Controller anfassen, was du ändern willst  ·  E = aus  ·  Esc = Auswahl weg").color(t.yellow));
+            ui.label(RichText::new(l("EDIT an: am Controller anfassen, was du ändern willst  ·  E = aus  ·  Esc = Auswahl weg", "EDIT on: touch what you want to change on the controller  ·  E = off  ·  Esc = clear selection")).color(t.yellow));
             ui.add_space(6.0);
         }
         card(ui, t, |ui| match self.sel {
@@ -1091,28 +1308,34 @@ impl App {
             Sel::Deck(i) => self.ed_deck(ui, i),
             Sel::Joy => {
                 ui.label(RichText::new("JOYSTICK").font(bold(16.0)).color(t.accent));
-                ui.label("← / →  Pitch Bend (±2 Halbtöne)");
-                ui.label("↑      Modulation: Vibrato + Filter-Bewegung (über den LFO des Sounds)");
+                ui.label(l("← / →  Pitch Bend (±2 Halbtöne)", "← / →  Pitch bend (±2 semitones)"));
+                ui.label(l("↑      Modulation: Vibrato + Filter-Bewegung (über den LFO des Sounds)", "↑      Modulation: vibrato + filter movement (via the sound's LFO)"));
             }
         });
     }
 
     fn ed_none(&mut self, ui: &mut Ui) {
         let t = self.theme;
-        let rows: [(&str, &str); 4] = [
-            ("EDIT", "drücken (oder Taste E), dann am MPK eine Taste, ein Pad oder einen Knob anfassen → unten Sound wählen"),
-            ("●", "Behalten (oder Taste R): speichert die letzten 3 Minuten als WAV + MIDI – du musst vorher nichts starten"),
-            ("MIX", "MIDImix oben einschalten: 8 Spuren, auf jede ein Lied legen und dazu spielen"),
-            ("?", "Pads stimmen nicht? Oben im Geräte-Menü „Pads einlernen“"),
+        let steps: [(&str, &str); 4] = [
+            ("1", l("▶ Beat starten (oder Leertaste) – ein Rhythmus läuft, du spielst einfach dazu.", "▶ Start beat (or space bar) – a rhythm runs, you just play along.")),
+            ("2", l("Links die tiefen Tasten = Bass, rechts = Fläche. Halte einen Ton und dreh an K1 „Helligkeit“.", "Low keys on the left = bass, right = pad. Hold a note and turn K1 \"Brightness\".")),
+            ("3", l("Pads anschlagen für Extra-Schläge. Impact und Riser sind große Film-Effekte.", "Hit the pads for extra hits. Impact and Riser are big film effects.")),
+            ("4", l("Klingt gut? ● Behalten (oder R) speichert die letzten 3 Minuten – nichts vorher starten nötig.", "Sounds good? ● Keep (or R) saves the last 3 minutes – no need to start anything first.")),
         ];
-        ui.label(RichText::new("SO GEHT'S").font(bold(14.0)).color(t.accent));
-        ui.add_space(2.0);
-        for (k, s) in rows {
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(46.0, 18.0), Label::new(RichText::new(k).color(t.yellow).font(bold(13.0))));
-                ui.label(RichText::new(s).color(t.fg_light));
+        ui.label(RichText::new(l("LOS GEHT'S – IN 4 SCHRITTEN", "LET'S GO – IN 4 STEPS")).font(bold(15.0)).color(t.accent));
+        ui.add_space(4.0);
+        for (k, s) in steps {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_sized(vec2(28.0, 22.0), Label::new(RichText::new(k).color(t.yellow).font(bold(16.0))));
+                ui.label(RichText::new(s).color(t.fg_light).font(reg(14.0)));
             });
         }
+        ui.add_space(10.0);
+        ui.label(RichText::new(l("ANDERE SOUNDS", "OTHER SOUNDS")).font(bold(13.0)).color(t.accent));
+        ui.label(RichText::new(l("EDIT drücken (oder E) → am MPK eine Taste, ein Pad oder einen Knob anfassen → unten Sound aussuchen oder 🎲 würfeln.", "Press EDIT (or E) → touch a key, pad or knob on the MPK → pick a sound below or roll 🎲.")).color(t.fg_light));
+        ui.add_space(6.0);
+        ui.label(RichText::new(l("Tipp: Fahr mit der Maus über etwas – dann steht da, was es macht.", "Tip: hover the mouse over anything – it tells you what it does.")).color(t.fg_dim));
+        ui.label(RichText::new(l("Mehr: MIDImix oben einschalten = eigene Lieder dazu abspielen · Pads falsch? Geräte-Menü oben → „Pads einlernen“", "More: switch on MIDImix at the top = play your own songs along · Pads wrong? Device menu at the top → \"Learn pads\"")).color(t.fg_dim).font(reg(12.0)));
     }
 
     fn ed_pad(&mut self, ui: &mut Ui, i: usize) {
@@ -1122,39 +1345,46 @@ impl App {
             ui.label(RichText::new(format!("→ {}", self.cfg.pads[i].kind.name())).font(bold(16.0)));
         });
         ui.add_space(6.0);
+        ui.label(RichText::new(self.cfg.pads[i].kind.hint()).color(t.fg_dim));
+        ui.add_space(6.0);
+        let mut dice = false;
         ui.horizontal_wrapped(|ui| {
+            dice = chip(ui, t, l("🎲 Zufall", "🎲 Random"), false, t.accent).on_hover_text(l("Zufälligen anderen Sound auf dieses Pad legen", "Put a random different sound on this pad")).clicked();
             for k in DrumKind::ALL {
                 let on = self.cfg.pads[i].kind == k;
-                if chip(ui, t, k.name(), on, t.accent).clicked() {
+                if chip(ui, t, k.name(), on, t.accent).on_hover_text(k.hint()).clicked() {
                     let old = self.cfg.pads[i];
                     self.cfg.pads[i] = Pad { kind: k, reverb: k.default_reverb(), ..old };
                     self.audition = Some(i);
                 }
             }
         });
+        if dice {
+            self.dice_pad(i);
+        }
         ui.add_space(10.0);
         let pad = &mut self.cfg.pads[i];
         let mut changed = false;
         ui.horizontal(|ui| {
             let mut tune = (pad.tune + 24.0) / 48.0;
-            if knob(ui, t, &mut tune, 0.5, "Tune", format!("{:+.0}", pad.tune), t.accent).changed() {
+            if knob(ui, t, &mut tune, 0.5, l("Tonhöhe", "Pitch"), format!("{:+.0}", pad.tune), t.accent).on_hover_text(l("Höher oder tiefer stimmen (in Halbtönen)", "Tune higher or lower (in semitones)")).changed() {
                 pad.tune = (tune * 48.0 - 24.0).round();
                 changed = true;
             }
             let x = pct(pad.decay, 200.0);
-            changed |= knob(ui, t, &mut pad.decay, 0.5, "Länge", x, t.accent).changed();
-            let x = pct(pad.level, 100.0);
-            changed |= knob(ui, t, &mut pad.level, 0.8, "Lautstärke", x, t.accent).changed();
+            changed |= knob(ui, t, &mut pad.decay, 0.5, l("Länge", "Length"), x, t.accent).on_hover_text(l("Wie lange der Schlag klingt", "How long the hit rings")).changed();
+            let x = vol_db_text(pad.level);
+            changed |= knob(ui, t, &mut pad.level, 0.8, l("Lautstärke", "Volume"), x, t.accent).on_hover_text(l("Wie laut das Pad ist", "How loud the pad is")).changed();
             let x = pct(pad.reverb, 100.0);
-            changed |= knob(ui, t, &mut pad.reverb, 0.2, "Hall", x, t.accent).changed();
+            changed |= knob(ui, t, &mut pad.reverb, 0.2, l("Hall", "Reverb"), x, t.accent).on_hover_text(PARAMS[REVERB].help()).changed();
             let x = pct(pad.delay, 100.0);
-            changed |= knob(ui, t, &mut pad.delay, 0.0, "Delay", x, t.accent).changed();
+            changed |= knob(ui, t, &mut pad.delay, 0.0, "Echo", x, t.accent).on_hover_text(PARAMS[DELAY].help()).changed();
             ui.add_space(16.0);
-            if ui.add(Button::new("▶ Anhören").min_size(vec2(100.0, 32.0))).clicked() {
+            if ui.add(Button::new(l("▶ Anhören", "▶ Listen")).min_size(vec2(100.0, 32.0))).clicked() {
                 self.audition = Some(i);
             }
             let learning = self.learn_single == Some(i);
-            let txt = if learning { RichText::new("… jetzt das Pad am MPK anschlagen").color(t.yellow) } else { RichText::new(format!("Note neu einlernen (♪{})", self.cfg.pad_notes[i])) };
+            let txt = if learning { RichText::new(l("… jetzt das Pad am MPK anschlagen", "… now hit the pad on the MPK")).color(t.yellow) } else { RichText::new(lf!("Note neu einlernen (♪{})", "Re-learn note (♪{})", self.cfg.pad_notes[i])) };
             if ui.add(Button::new(txt).min_size(vec2(160.0, 32.0))).clicked() {
                 self.learn_single = if learning { None } else { Some(i) };
             }
@@ -1168,37 +1398,93 @@ impl App {
         let t = self.theme;
         let range = if lo == hi { note_name(lo) } else { format!("{} – {}", note_name(lo), note_name(hi)) };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("TASTEN {range}")).font(bold(16.0)).color(t.accent));
+            ui.label(RichText::new(lf!("TASTEN {}", "KEYS {}", range)).font(bold(16.0)).color(t.accent));
             if lo == hi {
-                ui.label(RichText::new("(zweite Taste drücken oder Shift+Klick für einen Bereich)").color(t.fg_dim));
+                ui.label(RichText::new(l("(zweite Taste drücken oder Shift+Klick für einen Bereich)", "(press a second key or Shift+click for a range)")).color(t.fg_dim));
             }
         });
         ui.add_space(6.0);
-        ui.label(RichText::new("SOUND FÜR DIESE TASTEN").color(t.fg_dim).font(reg(12.0)));
+        // --- Beat auf Taste(n)
+        let cur_beat = self.cfg.beat_key(lo);
+        ui.label(RichText::new(l("BEAT AUF DIESE TASTE LEGEN  –  Taste drücken = Beat starten/wechseln, nochmal = stoppen", "PUT A BEAT ON THIS KEY  –  press key = start/switch beat, again = stop")).color(t.fg_dim).font(reg(12.0)));
+        let mut set_beat: Option<i8> = None;
+        ui.horizontal_wrapped(|ui| {
+            for (i, st) in BEAT_STYLES.iter().enumerate() {
+                if chip_small(ui, t, st.name(), cur_beat == Some(i as i8), t.green).on_hover_text(st.hint()).clicked() {
+                    set_beat = Some(i as i8);
+                }
+            }
+            if chip_small(ui, t, l("■ Stopp", "■ Stop"), cur_beat == Some(BEAT_KEY_STOP), t.green).on_hover_text(l("Diese Taste stoppt den Beat", "This key stops the beat")).clicked() {
+                set_beat = Some(BEAT_KEY_STOP);
+            }
+            if cur_beat.is_some() && chip_small(ui, t, l("✕ kein Beat", "✕ no beat"), false, t.fg_dim).on_hover_text(l("Taste spielt wieder ihren Sound", "Key plays its sound again")).clicked() {
+                set_beat = Some(-1);
+            }
+        });
+        let from = lo;
+        if ui.button(lf!("Alle {} Beats + Stopp ab {} auf die weißen Tasten verteilen", "Spread all {} beats + stop onto the white keys from {}", BEAT_STYLES.len(), note_name(from)))
+            .on_hover_text(l("Legt jeden Beat auf eine eigene weiße Taste, ganz rechts eine Stopp-Taste.\nSo kannst du beim Spielen zwischen den Beats umschalten.", "Puts every beat on its own white key, with a stop key at the far right.\nThat way you can switch between beats while playing."))
+            .clicked()
+        {
+            let whites = (from..128).filter(|&n| !is_black(n));
+            let mut items = (0..BEAT_STYLES.len() as i8).chain([BEAT_KEY_STOP]);
+            for n in whites {
+                match items.next() {
+                    Some(b) => self.cfg.beat_keys[n as usize] = b,
+                    None => break,
+                }
+            }
+        }
+        if let Some(b) = set_beat {
+            for n in lo..=hi {
+                self.cfg.beat_keys[n as usize] = b;
+            }
+            if b >= 0 {
+                self.cfg.beat.style = b as usize;
+            }
+        }
+        if self.cfg.beat_key(lo).is_some() {
+            ui.add_space(4.0);
+            ui.label(RichText::new(l("Diese Taste steuert jetzt den Beat und spielt keinen Sound.", "This key now controls the beat and plays no sound.")).color(t.green));
+            return;
+        }
+        ui.add_space(10.0);
+        ui.label(RichText::new(l("SOUND FÜR DIESE TASTEN", "SOUND FOR THESE KEYS")).color(t.fg_dim).font(reg(12.0)));
         let cur = self.cfg.keymap[lo as usize];
         let cur_name = if cur >= 0 { Some(self.cfg.sounds[cur as usize].name.clone()) } else { None };
         let mut pick: Option<Option<Sound>> = None;
+        let mut dice = false;
         ui.horizontal_wrapped(|ui| {
+            dice = chip(ui, t, l("🎲 Zufall", "🎲 Random"), false, t.accent).on_hover_text(l("Zufälligen Sound würfeln – jedes Mal ein bisschen anders", "Roll a random sound – a little different every time")).clicked();
             for s in factory_presets().into_iter().chain(self.cfg.user_presets.iter().cloned()) {
                 let on = cur_name.as_deref() == Some(s.name.as_str());
                 let col = if cur >= 0 { t.sound_color(cur as usize) } else { t.accent };
-                if chip(ui, t, &s.name, on, col).clicked() {
+                if chip(ui, t, &s.name, on, col).on_hover_text(preset_hint(&s.name)).clicked() {
                     pick = Some(Some(s));
                 }
             }
-            if chip(ui, t, "— stumm —", cur < 0, t.fg_dim).clicked() {
+            if chip(ui, t, l("— stumm —", "— muted —"), cur < 0, t.fg_dim).on_hover_text(l("Diese Tasten spielen nichts", "These keys play nothing")).clicked() {
                 pick = Some(None);
             }
         });
         if let Some(p) = pick {
+            for n in lo..=hi {
+                self.cfg.beat_keys[n as usize] = -1;
+            }
             if let Some(slot) = self.cfg.assign_range(lo, hi, p.as_ref()) {
                 self.set_focus(slot);
             }
+        }
+        if dice {
+            self.dice_sound(lo, hi);
         }
         let cur = self.cfg.keymap[lo as usize];
         if cur < 0 {
             return;
         }
+        ui.add_space(4.0);
+        let name = self.cfg.sounds[cur as usize].name.clone();
+        ui.label(RichText::new(preset_hint(name.trim_end_matches(" 🎲"))).color(t.fg_light));
         let si = cur as usize;
         self.set_focus(si);
         let col = t.sound_color(si);
@@ -1206,11 +1492,11 @@ impl App {
         ui.separator();
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("SOUND BEARBEITEN").color(t.fg_dim).font(reg(12.0)));
+            ui.label(RichText::new(l("SOUND BEARBEITEN", "EDIT SOUND")).color(t.fg_dim).font(reg(12.0)));
             let snd = &mut self.cfg.sounds[si];
             ui.add(TextEdit::singleline(&mut snd.name).desired_width(160.0).font(bold(15.0)));
             ui.add_space(10.0);
-            ui.label("Oktave");
+            ui.label(l("Oktave", "Octave")).on_hover_text(l("Den ganzen Sound tiefer (−) oder höher (+) spielen", "Play the whole sound lower (−) or higher (+)"));
             if ui.small_button("−").clicked() {
                 snd.octave = (snd.octave - 1).max(-3);
             }
@@ -1219,21 +1505,21 @@ impl App {
                 snd.octave = (snd.octave + 1).min(3);
             }
             ui.add_space(10.0);
-            ui.checkbox(&mut snd.mono, "Mono / Glide");
+            ui.checkbox(&mut snd.mono, l("Einzelton (Mono)", "Single note (mono)")).on_hover_text(l("Immer nur ein Ton gleichzeitig – gut für Bässe und Melodien. Mit „Gleiten“ rutscht der Ton.", "Only one note at a time – good for basses and melodies. With \"Glide\" the note slides."));
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let snd = &mut self.cfg.sounds[si];
-            ui.label(RichText::new("Welle 1").color(t.fg_dim));
+            ui.label(RichText::new(l("Grundklang", "Base tone")).color(t.fg_dim)).on_hover_text(l("Die Form der Schwingung – bestimmt den Grundcharakter", "The shape of the waveform – sets the basic character"));
             for w in Wave::ALL {
-                if chip_small(ui, t, w.name(), snd.wave1 == w, col).clicked() {
+                if chip_small(ui, t, w.name(), snd.wave1 == w, col).on_hover_text(w.hint()).clicked() {
                     snd.wave1 = w;
                 }
             }
             ui.add_space(14.0);
-            ui.label(RichText::new("Welle 2").color(t.fg_dim));
+            ui.label(RichText::new(l("2. Stimme", "2nd voice")).color(t.fg_dim)).on_hover_text(l("Grundklang der 2. Stimme (Lautstärke: Regler „2. Stimme“)", "Base tone of the 2nd voice (volume: \"2nd Voice\" knob)"));
             for w in Wave::ALL {
-                if chip_small(ui, t, w.name(), snd.wave2 == w, col).clicked() {
+                if chip_small(ui, t, w.name(), snd.wave2 == w, col).on_hover_text(w.hint()).clicked() {
                     snd.wave2 = w;
                 }
             }
@@ -1250,10 +1536,12 @@ impl App {
                                 let badge = knobs.iter().position(|&k| k == pi).map(|k| format!("K{}", k + 1));
                                 let v = &mut self.cfg.sounds[si].params[pi];
                                 let text = display(pi, *v);
-                                let resp = knob(ui, t, v, info.default, info.name, text, col);
-                                if let Some(b) = badge {
+                                let resp = knob(ui, t, v, info.default, info.name(), text, col);
+                                if let Some(b) = &badge {
                                     ui.painter().text(resp.rect.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, b, reg(10.0), t.yellow);
                                 }
+                                let on_knob = badge.map(|b| lf!("\nLiegt am MPK auf {}.", "\nMapped to {} on the MPK.", b)).unwrap_or_default();
+                                resp.on_hover_text(lf!("{}  ({})\n{}{}\nZiehen = drehen · Doppelklick = zurück", "{}  ({})\n{}{}\nDrag = turn · Double-click = reset", info.name(), info.tech, info.help(), on_knob));
                             }
                         });
                     });
@@ -1265,9 +1553,9 @@ impl App {
             if self.preset_name.is_empty() {
                 self.preset_name = self.cfg.sounds[si].name.clone();
             }
-            ui.label(RichText::new("Als eigenes Preset speichern:").color(t.fg_dim));
+            ui.label(RichText::new(l("Gefällt dir? Als eigenen Sound speichern:", "Like it? Save as your own sound:")).color(t.fg_dim));
             ui.add(TextEdit::singleline(&mut self.preset_name).desired_width(160.0));
-            if ui.button("Speichern").clicked() && !self.preset_name.trim().is_empty() {
+            if ui.button(l("Speichern", "Save")).clicked() && !self.preset_name.trim().is_empty() {
                 let mut s = self.cfg.sounds[si].clone();
                 s.name = self.preset_name.trim().to_string();
                 self.cfg.sounds[si].name = s.name.clone();
@@ -1275,7 +1563,7 @@ impl App {
                 self.cfg.user_presets.push(s);
             }
             if self.cfg.user_presets.iter().any(|p| p.name == self.preset_name.trim())
-                && ui.button(RichText::new("Preset löschen").color(t.red)).clicked()
+                && ui.button(RichText::new(l("Preset löschen", "Delete preset")).color(t.red)).clicked()
             {
                 let n = self.preset_name.trim().to_string();
                 self.cfg.user_presets.retain(|p| p.name != n);
@@ -1289,16 +1577,17 @@ impl App {
         let col = t.sound_color(self.focus);
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("KNOB K{}", k + 1)).font(bold(16.0)).color(t.accent));
-            ui.label(RichText::new(format!("steuert „{}“ von", PARAMS[self.cfg.knobs[k]].name)).font(bold(15.0)));
+            ui.label(RichText::new(lf!("steuert „{}“ von", "controls \"{}\" of", PARAMS[self.cfg.knobs[k]].name())).font(bold(15.0)));
             ui.label(RichText::new(&fname).font(bold(15.0)).color(col));
         });
-        ui.label(RichText::new("Der Knob wirkt immer auf den Sound, den du zuletzt gespielt hast.").color(t.fg_dim));
+        ui.label(RichText::new(PARAMS[self.cfg.knobs[k]].help()).color(t.fg_light));
+        ui.label(RichText::new(l("Der Knob wirkt immer auf den Sound, den du zuletzt gespielt hast. Unten wählen, was er steuern soll:", "The knob always affects the sound you played last. Choose below what it should control:")).color(t.fg_dim));
         ui.add_space(8.0);
         for g in Group::ALL {
             ui.horizontal_wrapped(|ui| {
                 ui.add_sized(vec2(110.0, 28.0), Label::new(RichText::new(g.name()).font(reg(11.0)).color(t.fg_dim)));
                 for (pi, info) in PARAMS.iter().enumerate().filter(|(_, p)| p.group == g) {
-                    if chip(ui, t, info.name, self.cfg.knobs[k] == pi, t.accent).clicked() {
+                    if chip(ui, t, info.name(), self.cfg.knobs[k] == pi, t.accent).on_hover_text(format!("{}  ({})\n{}", info.name(), info.tech, info.help())).clicked() {
                         self.cfg.knobs[k] = pi;
                     }
                 }
@@ -1420,6 +1709,8 @@ impl eframe::App for App {
                     let changed = self.sel != self.prev_sel;
                     self.prev_sel = self.sel;
                     ui.vertical_centered(|ui| self.controller(ui));
+                    ui.add_space(10.0);
+                    ui.vertical_centered(|ui| self.beat_bar(ui));
                     ui.add_space(14.0);
                     if !deck_sel || !self.cfg.show_midimix {
                         let r = ui.scope(|ui| self.editor(ui)).response;

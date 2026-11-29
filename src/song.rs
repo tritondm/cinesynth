@@ -73,13 +73,13 @@ pub fn load(path: &Path) -> Result<Song, String> {
     }
     let mut format = symphonia::default::get_probe()
         .probe(&hint, mss, Default::default(), Default::default())
-        .map_err(|e| format!("Format nicht erkannt: {e}"))?;
-    let track = format.default_track(TrackType::Audio).ok_or("keine Audiospur")?;
+        .map_err(|e| crate::lf!("Format nicht erkannt: {}", "Format not recognised: {}", e))?;
+    let track = format.default_track(TrackType::Audio).ok_or(crate::lang::l("keine Audiospur", "no audio track"))?;
     let params = track
         .codec_params
         .as_ref()
         .and_then(|c| c.audio())
-        .ok_or("keine Audiodaten")?
+        .ok_or(crate::lang::l("keine Audiodaten", "no audio data"))?
         .clone();
     let mut sr = params.sample_rate.unwrap_or(44100);
     let mut decoder = symphonia::default::get_codecs()
@@ -116,7 +116,7 @@ pub fn load(path: &Path) -> Result<Song, String> {
         }
     }
     if data.is_empty() {
-        return Err("keine Audiodaten dekodiert".into());
+        return Err(crate::lang::l("keine Audiodaten dekodiert", "no audio data decoded").into());
     }
     Ok(Song { name: song_name(path), path: path.to_path_buf(), data, sr })
 }

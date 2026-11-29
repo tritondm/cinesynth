@@ -1,4 +1,4 @@
-//! Farben live aus dem aktuellen Omarchy-Theme.
+//! Farben live aus dem aktuellen Desktop-Theme.
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -61,8 +61,7 @@ fn hex(s: &str) -> Option<Color32> {
 }
 
 pub fn path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".local/state/omarchy/current/theme/colors.toml")
+    crate::paths::theme_colors()
 }
 
 pub fn mtime() -> Option<SystemTime> {
@@ -145,18 +144,17 @@ impl Theme {
 
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let candidates = [
-        ("jbm", "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf"),
-        ("jbm-bold", "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Bold.ttf"),
-    ];
+    // erste vorhandene Schrift nehmen (Linux: JetBrains Mono, Windows: Cascadia/Consolas),
+    // sonst bleibt die eingebaute egui-Schrift
     let mut ok = false;
-    for (name, p) in candidates {
-        if let Ok(bytes) = std::fs::read(p) {
-            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-            if name == "jbm" {
-                ok = true;
-            }
+    for &(reg, bold) in crate::paths::font_candidates() {
+        let Ok(bytes) = std::fs::read(reg) else { continue };
+        fonts.font_data.insert("jbm".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        if let Ok(b) = std::fs::read(bold) {
+            fonts.font_data.insert("jbm-bold".into(), std::sync::Arc::new(egui::FontData::from_owned(b)));
         }
+        ok = true;
+        break;
     }
     if ok {
         for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {

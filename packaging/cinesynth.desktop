@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=cinesynth
+GenericName=Synthesizer
+Comment=Synth, drum machine and song mixer for Akai MPK Mini MK3 + MIDImix
+Exec=cinesynth
+Icon=cinesynth
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Music;Midi;
+Keywords=synth;midi;akai;mpk;midimix;drums;beat;
+StartupWMClass=cinesynth

@@ -7,8 +7,6 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Wie viele Minuten rückwärts gespeichert werden können.
 pub const MINUTES: usize = 3;
-/// Tempo für die MIDI-Datei (passend zum Delay)
-pub const BPM: f64 = 122.0;
 const PPQ: u16 = 480;
 
 /// Ein aufgezeichnetes MIDI-Ereignis, Zeit in Audio-Frames (gleiche Uhr wie das WAV).
@@ -103,12 +101,11 @@ pub struct Take {
 }
 
 pub fn out_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join("Music/cinesynth-aufnahmen")
+    crate::paths::music_dir().join("cinesynth-aufnahmen")
 }
 
 /// Speichert die letzten Minuten. `names[ch]` = Spurname je MIDI-Kanal.
-pub fn save(rec: &Recorder, events: &[RecEv], names: &[String; 16]) -> Result<Take, String> {
+pub fn save(rec: &Recorder, events: &[RecEv], names: &[String; 16], bpm: f32) -> Result<Take, String> {
     let sr = rec.sr.load(Ordering::Relaxed).max(8000);
     let (buf_start, samples) = rec.snapshot();
     let frames = samples.len() / 2;
@@ -120,14 +117,14 @@ pub fn save(rec: &Recorder, events: &[RecEv], names: &[String; 16]) -> Result<Ta
         (Some(a), Some(b)) => a.min(b),
         (Some(a), None) => a,
         (None, Some(b)) => b,
-        (None, None) => return Err("Es war noch nichts zu hören – nichts zu speichern.".into()),
+        (None, None) => return Err(crate::lang::l("Es war noch nichts zu hören – nichts zu speichern.", "Nothing to hear yet – nothing to save.").into()),
     };
     let last = (0..frames).rev().find(|&f| loud(f)).unwrap_or(frames.saturating_sub(1));
     let pad = (sr as f32 * 0.25) as usize;
     let a = first.saturating_sub(pad);
     let b = (last + sr as usize).min(frames);
     if b <= a {
-        return Err("Aufnahme zu kurz.".into());
+        return Err(crate::lang::l("Aufnahme zu kurz.", "Recording too short.").into());
     }
 
     let dir = out_dir();
@@ -145,7 +142,7 @@ pub fn save(rec: &Recorder, events: &[RecEv], names: &[String; 16]) -> Result<Ta
         let p = dir.join(format!("jam-{stamp}.mid"));
         // MIDI beginnt genau mit der ersten Note → landet in Renoise auf Schlag 1
         let m0 = evs.iter().map(|e| e.frame).min().unwrap_or(t0);
-        write_midi(&p, &evs, m0, t1, sr, names).map_err(|e| e.to_string())?;
+        write_midi(&p, &evs, m0, t1, sr, names, bpm as f64).map_err(|e| e.to_string())?;
         Some(p)
     } else {
         None
@@ -154,18 +151,7 @@ pub fn save(rec: &Recorder, events: &[RecEv], names: &[String; 16]) -> Result<Ta
 }
 
 fn timestamp() -> String {
-    // lokale Zeit über `date`, damit keine Zeit-Bibliothek nötig ist
-    std::process::Command::new("date")
-        .arg("+%Y-%m-%d_%H-%M-%S")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            s.to_string()
-        })
+    crate::paths::timestamp()
 }
 
 fn write_wav(p: &Path, s: &[f32], sr: u32) -> std::io::Result<()> {
@@ -222,8 +208,8 @@ fn track(events: &mut Vec<(u32, Vec<u8>)>, name: &str) -> Vec<u8> {
     chunk
 }
 
-fn write_midi(p: &Path, evs: &[RecEv], t0: u64, t1: u64, sr: u32, names: &[String; 16]) -> std::io::Result<()> {
-    let tick = |f: u64| ((f.saturating_sub(t0)) as f64 / sr as f64 * BPM / 60.0 * PPQ as f64).round() as u32;
+fn write_midi(p: &Path, evs: &[RecEv], t0: u64, t1: u64, sr: u32, names: &[String; 16], bpm: f64) -> std::io::Result<()> {
+    let tick = |f: u64| ((f.saturating_sub(t0)) as f64 / sr as f64 * bpm / 60.0 * PPQ as f64).round() as u32;
     let end = tick(t1);
     let mut per_ch: Vec<Vec<(u32, Vec<u8>)>> = vec![vec![]; 16];
     let mut open: [[Option<u32>; 128]; 16] = [[None; 128]; 16];
@@ -263,10 +249,10 @@ fn write_midi(p: &Path, evs: &[RecEv], t0: u64, t1: u64, sr: u32, names: &[Strin
     file.extend(((used.len() + 1) as u16).to_be_bytes());
     file.extend(PPQ.to_be_bytes());
     // Tempo-Spur
-    let us = (60_000_000.0 / BPM) as u32;
+    let us = (60_000_000.0 / bpm) as u32;
     let mut tempo = vec![(0u32, vec![0xFF, 0x51, 0x03, (us >> 16) as u8, (us >> 8) as u8, us as u8]),
                          (0u32, vec![0xFF, 0x58, 0x04, 4, 2, 24, 8])];
-    file.extend(track(&mut tempo, &format!("cinesynth {BPM} BPM")));
+    file.extend(track(&mut tempo, &format!("cinesynth {bpm} BPM")));
     for c in used {
         file.extend(track(&mut per_ch[c], &names[c]));
     }
@@ -289,7 +275,7 @@ mod tests {
             RecEv { frame: 20_000, ch: 9, note: 36, vel: 120, on: true },
         ];
         let names: [String; 16] = std::array::from_fn(|i| format!("Spur {i}"));
-        let t = save(&r, &evs, &names).unwrap();
+        let t = save(&r, &evs, &names, 122.0).unwrap();
         let wav = std::fs::read(&t.wav).unwrap();
         let mid = std::fs::read(t.mid.as_ref().unwrap()).unwrap();
         assert_eq!(&wav[..4], b"RIFF");

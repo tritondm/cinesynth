@@ -13,7 +13,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug)]
 pub enum Ev {
     Note { ch: u8, note: u8, vel: u8, on: bool },
-    Cc { ch: u8, cc: u8, val: u8 },
+    Cc { cc: u8, val: u8 },
     Bend(f32),
     Mix(crate::model::MixEv),
 }
@@ -26,7 +26,7 @@ pub fn parse(msg: &[u8]) -> Option<Ev> {
     match st & 0xF0 {
         0x90 if d2 > 0 => Some(Ev::Note { ch, note: d1, vel: d2, on: true }),
         0x90 | 0x80 => Some(Ev::Note { ch, note: d1, vel: 0, on: false }),
-        0xB0 => Some(Ev::Cc { ch, cc: d1, val: d2 }),
+        0xB0 => Some(Ev::Cc { cc: d1, val: d2 }),
         0xE0 => Some(Ev::Bend((((d2 as i32) << 7 | d1 as i32) - 8192) as f32 / 8192.0)),
         _ => None,
     }
@@ -35,7 +35,7 @@ pub fn parse(msg: &[u8]) -> Option<Ev> {
 pub fn to_cmd(e: Ev) -> Cmd {
     match e {
         Ev::Note { ch, note, vel, on } => Cmd::Note { ch, note, vel, on },
-        Ev::Cc { ch, cc, val } => Cmd::Cc { ch, cc, val },
+        Ev::Cc { cc, val, .. } => Cmd::Cc { cc, val },
         Ev::Bend(b) => Cmd::Bend(b),
         Ev::Mix(m) => Cmd::Mix(m),
     }
@@ -176,7 +176,7 @@ pub fn start_audio(
     rec: (Arc<crate::rec::Recorder>, Sender<crate::rec::RecEv>),
 ) -> Result<Audio, String> {
     let host = cpal::default_host();
-    let dev = host.default_output_device().ok_or("kein Audio-Ausgang gefunden")?;
+    let dev = host.default_output_device().ok_or(crate::lang::l("kein Audio-Ausgang gefunden", "no audio output found"))?;
     let def = dev.default_output_config().map_err(|e| e.to_string())?;
     let sr = def.sample_rate() as f32;
     let channels = def.channels() as usize;

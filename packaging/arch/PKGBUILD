@@ -1,0 +1,57 @@
+# Arch Linux package for cinesynth
+#   Release:     makepkg -si
+#   Local build: CINESYNTH_SRC=/path/to/cinesynth makepkg -si
+pkgname=cinesynth
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Synth, drum machine and song mixer for the Akai MPK Mini MK3 and Akai MIDImix"
+arch=('x86_64')
+url="https://github.com/tritondm/cinesynth"
+license=('MIT')
+depends=('alsa-lib' 'gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'hicolor-icon-theme')
+optdepends=('ttf-jetbrains-mono-nerd: the font the UI is designed for')
+makedepends=('cargo')
+options=('!lto' '!debug')
+
+if [[ -n "$CINESYNTH_SRC" ]]; then
+  source=()
+  sha256sums=()
+else
+  source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+  sha256sums=('SKIP')
+fi
+
+_srcdir() {
+  if [[ -n "$CINESYNTH_SRC" ]]; then echo "$CINESYNTH_SRC"; else echo "$srcdir/$pkgname-$pkgver"; fi
+}
+
+prepare() {
+  cd "$(_srcdir)"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$(_srcdir)"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$(_srcdir)"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$(_srcdir)"
+  install -Dm755 "$srcdir/target/release/cinesynth" "$pkgdir/usr/bin/cinesynth"
+  install -Dm644 packaging/cinesynth.desktop "$pkgdir/usr/share/applications/cinesynth.desktop"
+  install -Dm644 packaging/cinesynth.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/cinesynth.svg"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 README.de.md "$pkgdir/usr/share/doc/$pkgname/README.de.md"
+  [[ -f LICENSE ]] && install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  true
+}

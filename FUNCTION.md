@@ -20,8 +20,11 @@ Keine DSP-Bibliothek: Oszillatoren, Filter, Hüllkurven, Drums, Delay und Hall s
 ```
 cinesynth/
 ├── Cargo.toml
-├── README.md      Bedienung
+├── README.md      Bedienung (Englisch), README.de.md (Deutsch)
 ├── FUNCTION.md    Funktion & Programmierung (diese Datei)
+├── docs/screenshots/  Bilder für die READMEs
+├── packaging/     cinesynth.desktop, cinesynth.svg (Icon), arch/PKGBUILD
+├── .github/workflows/release.yml  baut Windows-ZIP + Arch-Paket
 └── src/
     ├── main.rs    Oberfläche: App-Zustand, MPK-Bild, MIDImix-Bild, Editoren, Widgets
     ├── engine.rs  Audio-Engine: Synth-Stimmen, Drums, Song-Spuren, Delay, Hall, Tests
@@ -29,7 +32,9 @@ cinesynth/
     ├── io.rs      MIDI-Eingang/-LEDs (midir) und Audio-Stream (cpal)
     ├── song.rs    Lieder laden (symphonia) und Ordner durchsuchen
     ├── rec.rs     Rückwärts-Rekorder: Ringpuffer, WAV- und MIDI-Datei schreiben
-    └── theme.rs   Omarchy-Farben laden, egui-Stil, JetBrains-Mono-Schrift
+    ├── theme.rs   Theme-Farben laden, egui-Stil, Schrift
+    ├── paths.rs   Plattform-Unterschiede: Ordner, Schriften, Ordner öffnen, Zeitstempel
+    └── lang.rs    Sprache: l("Deutsch", "English") und lf!(…) für format!
 ```
 
 ## Threads und Datenfluss
@@ -70,6 +75,62 @@ cinesynth/
   werden erst freigegeben, wenn die Engine sie losgelassen hat (`Arc::strong_count == 1`).
   So wird nie großer Speicher im Audio-Thread freigegeben (das könnte knacksen).
 
+## Beat-Sequenzer (`engine.rs`: `beat_tick`)
+
+```
+GUI:   ▶ / Leertaste ──Cmd::BeatToggle──► Engine
+Engine (pro 32-Sample-Block): beat_wait < Blocklänge? → Schritt spielen, beat_wait += 1/16-Länge
+       Schritt spielen = für jede Zeile des Stils: 'x' laut / 'o' leise / '.' nichts → trigger_drum()
+       ──► DeckStatus.beat_step (atomar, -1 = aus) ──► GUI zeichnet die 16 Lichter
+```
+
+- **Stile** sind Konstanten in `model.rs` (`BEAT_STYLES`): Name, Hilfetext und Spuren
+  `tr(DrumKind, decay, tune, muster)`. Muster: `x` laut, `o` mittel, `g` leise, `.` Pause; Länge 16, 32 oder
+  64 Schritte (1/2/4 Takte, mehrtaktige mit `concat!`). Der Schrittzähler läuft bis `BEAT_LOOP` = 64,
+  jede Spur liest `muster[schritt % länge]`. So kommen Impact/Riser nur einmal pro 4 Takte.
+  Neuen Stil = neuen Eintrag anlegen (der Test prüft Länge und Zeichen).
+- **Beat-Tasten:** `Config.beat_keys[128]` (-1 = keiner, -2 = Stopp, ≥0 = Stil). Engine und GUI wenden
+  bei Note-On dieselbe Regel an (`Config::apply_beat_key`: gleicher Stil läuft → stopp, sonst wechseln/
+  starten). Start/Stopp macht nur die Engine (`set_beat`); beim Wechsel läuft der Schrittzähler weiter,
+  der Groove bleibt also im Takt. Beat-Tasten spielen keinen Synth-Ton und landen nicht im MIDI.
+- **Tempo** `Config.beat.bpm` (60–180, Standard `DEFAULT_BPM` = 122). Gilt für den Beat, das Echo
+  (`Delay::set_bpm`: punktierte Achtel; Puffer ist für 60 BPM angelegt, es ändert sich nur die
+  benutzte Länge → keine Allokation) und die MIDI-Datei (`rec::save(…, bpm)`). Neues Tempo greift
+  ab dem nächsten Schritt. Genauigkeit: ein Block (≈ 0,7 ms). **Tap**: Mittelwert der letzten bis zu
+  5 Klicks, Pause > 2 s fängt neu an.
+- Die Beat-Drums laufen über dieselbe Funktion wie die Pads (`trigger_drum`, mit `Pad::new(kind)`
+  als Einstellung) → sie haben denselben Klang, kommen in den Hall und werden vom Rekorder als
+  Kanal-10-Noten mitgeschrieben. Keine Allokation im Audio-Thread.
+- Gespeichert wird nur Stil und Lautstärke (`Config.beat`), nicht ob der Beat läuft.
+  Panik (■) stoppt den Beat.
+
+## Würfel und Hilfetexte
+
+- **🎲 Sound** (`App::dice_sound`): zufälliger Werks-Sound (außer *Init* und dem aktuellen),
+  dann 7 Regler (Helligkeit, Schwebung, Hall, Echo, Wabbeln, Wah-Länge, Breite) um bis zu ±0,12
+  verschoben. Name bekommt ein „ 🎲“ angehängt. Zufall: kleiner xorshift in `App::rand`.
+- **🎲 Pad / Beat**: zufälliger anderer Drum-Sound bzw. anderer Stil.
+- **Alltagsnamen:** `ParamInfo` hat `name` (Alltagswort, steht am Regler), `tech` (Fachbegriff)
+  und `help` (ein Satz). Dazu `Wave::hint`, `DrumKind::hint`, `preset_hint(name)`.
+  Alle erscheinen per `on_hover_text`.
+- **Leertaste** wird in `tick()` mit `consume_key` abgefangen, bevor die Widgets laufen, damit
+  ein fokussierter Knopf nicht zusätzlich ausgelöst wird.
+- Schmale Fenster: Knob-Beschriftungen im MPK-Bild verkleinern sich passend zum Abstand,
+  Beat-Leiste und Anleitung brechen um, Oszilloskop/Master verschwinden in der Kopfzeile, wenn kein Platz ist.
+
+## Sprache (`lang.rs`)
+
+- Ein globaler Schalter (`AtomicBool`), gesetzt beim Start und beim Klick auf **DE/EN**
+  aus `Config.english` (Standard: `true` = Englisch, auch für alte Configs ohne das Feld). Global, weil Texte auch in `model.rs` (Reglernamen, Hilfen), `rec.rs`
+  und `song.rs` (Fehlermeldungen, laufen in eigenen Threads) gebraucht werden.
+- `l("Deutsch", "English")` gibt den Text der aktuellen Sprache zurück (beides `&'static str`).
+- `lf!("Spur {}", "Track {}", n)` ist dasselbe für `format!` (Platzhalter in beiden gleich).
+- Im Datenmodell haben Texte zwei Felder bzw. Methoden: `ParamInfo::name()/help()`,
+  `BeatStyle::name()/hint()`, `DrumKind::name()/hint()`, `Wave`, `Fx`, `Group`, `preset_hint`.
+  Fachbegriffe (`tech`) und Sound-Namen der Presets sind in beiden Sprachen gleich.
+- Neuer Text = immer `l(…)` bzw. `lf!(…)` benutzen. Da egui jeden Frame neu zeichnet, wechselt
+  die Sprache sofort ohne Neustart.
+
 ## Rückwärts-Rekorder (`rec.rs`)
 
 ```
@@ -88,7 +149,7 @@ GUI-Thread:    sammelt RecEv in einer VecDeque, wirft alles weg, was älter als 
   Oktave des Sounds) in `rec_notes`, damit das Note-Off immer zur richtigen Note passt, auch
   wenn sich der Tastenbereich zwischendurch ändert. Kanal = Sound-Slot (0–8, Kanal 10 übersprungen).
 - **Speichern:** Stille vorne/hinten abschneiden (Schwelle ≈ −56 dB), WAV 16 Bit Stereo,
-  MIDI **Format 1** mit Tempo-Spur (122 BPM, 4/4, 480 PPQ) + einer Spur je benutztem Kanal
+  MIDI **Format 1** mit Tempo-Spur (eingestelltes Tempo, 4/4, 480 PPQ) + einer Spur je benutztem Kanal
   (Spurname = Soundname). Drum-Noten bekommen eine Länge von 1/16. Noten, die beim Speichern
   noch gehalten werden, werden am Ende beendet. Selbst geschrieben, ohne Bibliothek.
 - Speicherbedarf: 48 000 × 180 s × 2 Kanäle × 4 Byte ≈ 69 MB.
@@ -178,12 +239,17 @@ rechts Hochpass 20 Hz→4 kHz. Beim Start blendet die Spur in wenigen ms ein (ke
 
 **Effekte (gemeinsam für alles):**
 
-- **Delay:** Ping-Pong, fest auf punktierte Achtel bei **122 BPM** (0,369 s), Rückkopplung
+- **Delay:** Ping-Pong, punktierte Achtel im eingestellten Tempo (bei 122 BPM 0,369 s), Rückkopplung
   mit Tiefpass-Dämpfung. Speist zusätzlich etwas in den Hall.
 - **Hall:** Feedback-Delay-Network mit **8 Verzögerungsleitungen** (≈ 40–55 ms) und
   Householder-Matrix, davor 4 Allpässe zur Diffusion, Dämpfung pro Leitung.
   Rückkopplung 0,91 → Nachhall ca. 3 s (filmisch lang).
-- **Master:** Summe × Master² × 1,5 → `tanh` (weiche Begrenzung, nie hartes Clipping).
+- **Master:** Summe × `vol_gain(Master)` → `tanh` (weiche Begrenzung, nie hartes Clipping).
+- **Alle Lautstärke-Regler** (Master, Beat, Spur-Fader, Pad-Lautstärke, Sound-„Lautstärke“) nutzen
+  dieselbe Audio-Kurve `vol_gain(x) = 2·x³`: 0,25 ≈ −30 dB, 0,5 ≈ −12 dB, 0,79 = 0 dB, 1 = +6 dB.
+  So verteilt sich die Lautstärke gleichmäßig über den Regelweg (vorher linear/quadratisch → alles
+  passierte unten). Die Vorfaktoren sind so gewählt, dass die Standardstellungen gleich laut bleiben
+  (Test `volume_taper_is_even`). Tooltips zeigen den Wert in dB (`vol_db_text`).
 
 ## MIDI-Belegung
 
@@ -223,14 +289,14 @@ in `model.rs` anpassen.
 - **Eigene Widgets:** `knob()` (Drehregler mit Bogen), `chip()` (Auswahl-Kachel),
   `draw_knob()`, `card()`.
 - **Theme:** `theme.rs` liest `~/.local/state/omarchy/current/theme/colors.toml`, prüft jede
-  Sekunde, ob die Datei geändert wurde (Theme-Wechsel in Omarchy → App färbt sich sofort um).
-  Jede Sound-Spur hat eine Theme-Farbe (`sound_color`). Schrift: JetBrains Mono Nerd Font.
+  Sekunde, ob die Datei geändert wurde (Theme-Wechsel → App färbt sich sofort um).
+  Jede Sound-Spur hat eine Theme-Farbe (`sound_color`). Schrift siehe `paths.rs`.
 - Neuzeichnen: alle 33 ms (Oszilloskop) und sofort bei jedem MIDI-Ereignis.
 
 ## Bauen, Installieren, Testen
 
 ```bash
-cd ~/Work/musik/cineAlp/cinesynth
+cd cinesynth
 cargo build --release                 # Binary: target/release/cinesynth
 cargo test  --release -- --nocapture  # Tests mit Pegel-Ausgabe
 
@@ -241,6 +307,23 @@ mv -f ~/.local/bin/cinesynth.new ~/.local/bin/cinesynth
 
 Launcher-Eintrag: `~/.local/share/applications/cinesynth.desktop`.
 
+**Pakete:**
+
+- **Arch:** `packaging/arch/PKGBUILD`. Ohne Variable lädt es das Release-Archiv des Tags
+  `v$pkgver` von GitHub; mit `CINESYNTH_SRC=/pfad/zum/checkout makepkg -si` baut es den lokalen
+  Stand. Installiert `/usr/bin/cinesynth`, Desktop-Eintrag, SVG-Icon und die READMEs.
+- **Windows:** wird auf GitHub gebaut (`windows-latest`, MSVC). Lokal prüfen:
+  `rustup target add x86_64-pc-windows-gnu && cargo check --target x86_64-pc-windows-gnu`.
+  `#![windows_subsystem = "windows"]` verhindert das Konsolenfenster.
+- **Release:** Version in `Cargo.toml` und `PKGBUILD` erhöhen, `cargo update -p cinesynth`,
+  committen, dann `git tag v0.2.0 && git push --tags`. Der Workflow `release.yml` baut beides
+  und hängt `cinesynth-…-windows-x86_64.zip` und `cinesynth-…-x86_64.pkg.tar.zst` an das Release.
+
+**Plattformen (`paths.rs`):** Einstellungen in `$XDG_CONFIG_HOME/cinesynth` bzw. `~/.config/cinesynth`
+(Windows: `%APPDATA%\cinesynth`), Lieder und Aufnahmen unter `~/Music` (Windows: `%USERPROFILE%\Music`).
+Schrift: erste vorhandene aus JetBrains Mono (Linux) bzw. Cascadia Mono / Consolas (Windows),
+sonst die eingebaute egui-Schrift. Zeitstempel für Aufnahmen über `date`, unter Windows UTC.
+
 **Tests (`cargo test`):**
 
 - `presets_and_pads_sound` – rendert jedes Preset (Akkord, 1,5 s) und jeden Pad-Sound,
@@ -249,6 +332,9 @@ Launcher-Eintrag: `~/.local/share/applications/cinesynth.desktop`.
   `CINESYNTH_TEST_SONGS="a.wav:b.mp3:c.flac" cargo test --release deck -- --nocapture`
 - `save_take_roundtrip` (rec.rs) und `engine_records_take` (engine.rs) – Engine spielt Pad + zwei
   Sounds, Rekorder speichert; prüft Länge, Notenzahl, gültige WAV/MIDI-Header
+- `beat_plays_in_time` – alle Muster gültig; ein Takt Techno ergibt genau 4 Kicks auf den
+  Schlägen (±1 Block) und die richtige Zahl Schläge; Panik stoppt den Beat; Beat-Tasten wechseln,
+  stoppen (gleiche Taste / Stopp-Taste) und spielen keinen Synth-Ton
 - `migrate_user_config` – prüft das Laden/Umstellen einer echten Config:
   `CINESYNTH_TEST_CFG=~/.config/cinesynth/config.toml cargo test --release migrate -- --nocapture`
 
@@ -262,9 +348,10 @@ aseqdump -p "MIDI Mix"         # was sendet der MIDImix
 
 ## Bekannte Grenzen / Ideen
 
-- Delay-Tempo fest 122 BPM, kein Tap-Tempo/Sync zum Lied
+- Tempo gilt global; Lieder auf dem MIDImix werden nicht automatisch angepasst (Tempo per Tap angleichen)
+- Beat-Stile sind fest eingebaut (noch kein eigener Step-Editor); Beat-Wechsel per Taste sofort, nicht erst am Taktende
 - Lieder werden komplett in den Speicher geladen (8 lange Lieder ≈ 400 MB)
-- Rekorder: Knob-Bewegungen werden nicht ins MIDI geschrieben (nur Noten); Tempo der MIDI-Datei fest 122 BPM
+- Rekorder: Knob-Bewegungen werden nicht ins MIDI geschrieben (nur Noten)
 - Noch keine automatische `.xrns`-Erzeugung (MIDI-Datei in Renoise ziehen geht)
 - Hardware-Knobs springen sofort auf ihren Wert (kein „Pickup“)
 - Läuft Renoise parallel mit einem aktiven Instrument, klingt der MPK doppelt
@@ -279,3 +366,6 @@ aseqdump -p "MIDI Mix"         # was sendet der MIDImix
 4. Foto vom Gerät: PAD 1–4 = untere Reihe → Ansicht korrigiert, eingelernte Daten automatisch umgestellt.
 5. MIDImix als 8-Spur-Song-Mixer mit LEDs ergänzt.
 6. Rückwärts-Rekorder („● Behalten“) eingebaut, Oberfläche aufgeräumt, MIDImix ein-/ausblendbar.
+7. Einsteigerfreundlicher gemacht: Beat-Leiste (Leertaste), 🎲 Würfel, Alltagsnamen + Hilfe beim Drüberfahren, „Los geht's in 4 Schritten“.
+8. Mehr Beats (Cinematic, Deep Techno, 4-Takt-Muster), Tempo einstellbar (inkl. Tap), Beats auf MIDI-Tasten, Oberfläche Deutsch/Englisch.
+9. Englisch als Standard, englische README mit Screenshots, Lautstärke-Kurve (Audio-Taper), Windows-Version und Arch-Paket (`paths.rs`, `packaging/`, Release-Workflow).

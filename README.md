@@ -252,3 +252,7 @@ The track editor also has start/stop, **Loop forever**, mute, a progress bar for
 
 Architecture, threads, audio engine, data model, MIDI mapping, building & testing:
 see **[FUNCTION.md](FUNCTION.md)** (in German).
+
+## License
+
+[MIT](LICENSE)

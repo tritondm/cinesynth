@@ -223,3 +223,7 @@ Springen, *Spur leeren*.
 ## Teil 2 – Wie es programmiert ist
 
 Aufbau, Threads, Audio-Engine, Datenmodell, MIDI-Belegung, Bauen & Testen: siehe **[FUNCTION.md](FUNCTION.md)**.
+
+## Lizenz
+
+[MIT](LICENSE)

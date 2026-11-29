@@ -319,6 +319,14 @@ Launcher-Eintrag: `~/.local/share/applications/cinesynth.desktop`.
   committen, dann `git tag v0.2.0 && git push --tags`. Der Workflow `release.yml` baut beides
   und hängt `cinesynth-…-windows-x86_64.zip` und `cinesynth-…-x86_64.pkg.tar.zst` an das Release.
 
+**Lizenzen der Bibliotheken:** `THIRD_PARTY_LICENSES` wird mit
+`cargo install cargo-about --features cli && cargo about generate about.hbs -o THIRD_PARTY_LICENSES`
+erzeugt (Einstellungen in `about.toml`). Nach jeder Änderung an den Abhängigkeiten neu erzeugen;
+die Datei liegt in der Windows-ZIP und im Arch-Paket.
+
+**Windows-.exe lokal bauen** (ohne Windows, mit zig als Linker):
+`cargo install cargo-zigbuild && rustup target add x86_64-pc-windows-gnu && cargo zigbuild --release --target x86_64-pc-windows-gnu`.
+
 **Plattformen (`paths.rs`):** Einstellungen in `$XDG_CONFIG_HOME/cinesynth` bzw. `~/.config/cinesynth`
 (Windows: `%APPDATA%\cinesynth`), Lieder und Aufnahmen unter `~/Music` (Windows: `%USERPROFILE%\Music`).
 Schrift: erste vorhandene aus JetBrains Mono (Linux) bzw. Cascadia Mono / Consolas (Windows),

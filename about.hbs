@@ -1,0 +1,28 @@
+THIRD-PARTY LICENSES
+====================
+
+cinesynth itself is MIT licensed (see LICENSE). It is built from the Rust
+libraries listed below, each under its own license. The full license texts
+follow.
+
+Libraries under MPL-2.0 (symphonia and its parts) are used unmodified. Their
+source code is available at https://crates.io/crates/symphonia and
+https://github.com/pdeljanov/Symphonia.
+
+Overview
+--------
+{{#each overview}}
+{{{name}}} ({{count}}){{#each indices}}{{/each}}
+{{/each}}
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+{{{name}}}
+Used by:
+{{#each used_by}}
+  - {{{crate.name}}} {{crate.version}}{{#if crate.repository}}  {{{crate.repository}}}{{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

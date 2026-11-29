@@ -26,8 +26,7 @@ jobs:
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Path dist/cinesynth | Out-Null
-          Copy-Item target/release/cinesynth.exe, README.md, README.de.md dist/cinesynth/
-          if (Test-Path LICENSE) { Copy-Item LICENSE dist/cinesynth/ }
+          Copy-Item target/release/cinesynth.exe, README.md, README.de.md, LICENSE, THIRD_PARTY_LICENSES dist/cinesynth/
           Compress-Archive -Path dist/cinesynth -DestinationPath "dist/cinesynth-$v-windows-x86_64.zip"
       - uses: actions/upload-artifact@v4
         with:

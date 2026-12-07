@@ -114,8 +114,22 @@ The **beat bar** sits below the MPK picture:
 | **Dark Pulse** | 1 | just a heavy pulse + quiet hats, for calm parts |
 | **Breakdown** | 4 | no kick, riser + snare roll → switch afterwards = drop |
 | Techno · Minimal · Breakbeat · Kick Only | 1 | simple basic beats |
+| **Tekk** | 4 | hardtekk: hard kick with a booming tail, offbeat bass + open hats, snare roll and kick roll into every 4th bar. Set the tempo to 150–165 BPM |
+| **Tekk 2** | 4 | harder: distorted *Tekk Kick* whose bass slams through to the next hit, offbeat bass, snare + clap on 2 and 4, roll and a gap before the drop. 170–180 BPM |
 
 - On multi-bar beats, "Bar 2/4" shows where you are.
+- **Sound** knobs (second row of the beat bar) shape the beat, whatever style is playing.
+  Double-click a knob for its default, **Reset** sets all of them back. The pads are not affected.
+
+  | Knob | Left · centre · right |
+  |---|---|
+  | **Brightness** | muffled and soft · normal · more highs, more sizzle |
+  | **Hardness** | clean · … · hard and dirty distortion (crank it for Tekk) |
+  | **Pitch** | all drums lower / higher, ±12 semitones (lower = more bass in the kick) |
+  | **Length** | short and tight · normal · long and booming |
+  | **Reverb** | dry · as the style is built · big room |
+
+  For a really hard Tekk: **Tekk 2**, 175 BPM, Hardness ¾, Brightness slightly right, Length slightly right.
 - **Tempo** (60–180 BPM, default 122): use **−/+**, drag or type the number, or **Tap**
   (click several times in time, e.g. along with a song). The tempo applies to the beat,
   the echo and the MIDI file saved by "Keep".
@@ -192,8 +206,8 @@ Knobs: drag (up/right = more), mouse wheel, **Shift** = fine, **double-click** =
 ![Pad editor](docs/screenshots/pads.png)
 
 - EDIT on, hit a pad → tap a sound (or **🎲 Random**): Kick, Rumble, Snare, Clap, Hat closed,
-  Hat open, Crash, Tom, Rim, Shaker, Impact, Riser, Drop, Zap or *off*
-- Per pad: pitch (±24 semitones), length, volume, reverb, delay
+  Hat open, Crash, Tom, Rim, Shaker, Impact, Riser, Drop, Zap, Tekk Kick or *off*
+- Per pad: pitch (±24 semitones), length, volume, reverb, delay, **hardness** (distortion, e.g. for a Tekk Kick)
 - Bank A / Bank B = 16 pads
 
 **Learning the pads:** the MPK sends different notes depending on its program (with

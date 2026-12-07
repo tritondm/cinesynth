@@ -1086,6 +1086,31 @@ impl App {
                     ui.label(RichText::new(l("Lautstärke", "Volume")).color(t.fg_dim));
                     ui.add(Slider::new(&mut self.cfg.beat.vol, 0.0..=1.0).show_value(false).trailing_fill(true)).on_hover_text(format!("{} · {}", l("Wie laut der Beat ist", "How loud the beat is"), vol_db_text(self.cfg.beat.vol)));
                 });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    // Klang des Beats: gilt für alle Schläge des Beats, nicht für die Pads
+                    ui.label(RichText::new(l("KLANG", "SOUND")).color(t.fg_dim).font(reg(12.0)))
+                        .on_hover_text(l("Klang des Beats. Doppelklick auf einen Regler = Grundstellung. Die Pads bleiben, wie sie sind.", "Sound of the beat. Double-click a knob = default. The pads stay as they are."));
+                    let b = &mut self.cfg.beat;
+                    let bright_txt = if (b.bright - 0.5).abs() < 0.02 { l("normal", "normal").to_string() } else if b.bright < 0.5 { lf!("dunkler {:.0}%", "darker {:.0}%", (0.5 - b.bright) * 200.0) } else { lf!("heller {:.0}%", "brighter {:.0}%", (b.bright - 0.5) * 200.0) };
+                    knob(ui, t, &mut b.bright, 0.5, l("Helligkeit", "Brightness"), bright_txt, t.green)
+                        .on_hover_text(l("Links = dumpf und weich · Mitte = normal · rechts = mehr Höhen, mehr Zisch", "Left = muffled and soft · centre = normal · right = more highs, more sizzle"));
+                    let drive_txt = if b.drive < 0.01 { l("sauber", "clean").to_string() } else { format!("{:.0}%", b.drive * 100.0) };
+                    knob(ui, t, &mut b.drive, 0.0, l("Härte", "Hardness"), drive_txt, t.green)
+                        .on_hover_text(l("Verzerrung: links = sauber · rechts = hart und dreckig (für Tekk ganz aufdrehen)", "Distortion: left = clean · right = hard and dirty (crank it for tekk)"));
+                    let semis = b.tune_semis();
+                    knob(ui, t, &mut b.tune, 0.5, l("Tonhöhe", "Pitch"), format!("{:+.0} {}", semis, l("HT", "st")), t.green)
+                        .on_hover_text(l("Alle Drums höher oder tiefer, in Halbtönen (±12). Tiefer = mehr Bass in der Kick", "All drums higher or lower, in semitones (±12). Lower = more bass in the kick"));
+                    let len_txt = if (b.length - 0.5).abs() < 0.02 { l("normal", "normal").to_string() } else { format!("{:+.0}%", (b.length - 0.5) * 200.0) };
+                    knob(ui, t, &mut b.length, 0.5, l("Länge", "Length"), len_txt, t.green)
+                        .on_hover_text(l("Wie lang jeder Schlag ausklingt: links = kurz und knackig · rechts = lang und dröhnend", "How long each hit rings: left = short and tight · right = long and booming"));
+                    let rev_txt = if (b.reverb - 0.5).abs() < 0.02 { l("normal", "normal").to_string() } else { format!("{:.0}%", b.reverb * 100.0) };
+                    knob(ui, t, &mut b.reverb, 0.5, l("Hall", "Reverb"), rev_txt, t.green)
+                        .on_hover_text(l("Links = trocken · Mitte = wie der Stil gebaut ist · rechts = großer Raum", "Left = dry · centre = as the style is built · right = big room"));
+                    if ui.button(l("Zurücksetzen", "Reset")).on_hover_text(l("Alle Klang-Regler des Beats zurück", "Reset all beat sound knobs")).clicked() {
+                        self.cfg.beat.reset_sound();
+                    }
+                });
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     // 16 Lichter: jeder Kreis = eine Sechzehntel, 4 Gruppen = 4 Schläge
@@ -1099,7 +1124,7 @@ impl App {
                         let c = pos2(x, rect.center().y);
                         let at = bar * BEAT_STEPS + i;
                         let on_step = |tr: &BeatTrack| tr.pat.as_bytes()[at % tr.pat.len()] != b'.';
-                        let kick = st.tracks.iter().any(|tr| tr.kind == DrumKind::Kick && on_step(tr));
+                        let kick = st.tracks.iter().any(|tr| matches!(tr.kind, DrumKind::Kick | DrumKind::TekkKick) && on_step(tr));
                         let hit = st.tracks.iter().any(on_step);
                         let base = if kick { mix(t.bg_light, t.green, 0.45) } else if hit { t.bg_light } else { t.bg_dark };
                         let col = if step.map(|s| s % BEAT_STEPS) == Some(i) { t.green } else { base };
@@ -1611,6 +1636,10 @@ impl App {
             changed |= knob(ui, t, &mut pad.reverb, 0.2, l("Hall", "Reverb"), x, t.accent).on_hover_text(PARAMS[REVERB].help()).changed();
             let x = pct(pad.delay, 100.0);
             changed |= knob(ui, t, &mut pad.delay, 0.0, "Echo", x, t.accent).on_hover_text(PARAMS[DELAY].help()).changed();
+            let x = if pad.drive < 0.01 { l("sauber", "clean").to_string() } else { pct(pad.drive, 100.0) };
+            changed |= knob(ui, t, &mut pad.drive, 0.0, l("Härte", "Hardness"), x, t.accent)
+                .on_hover_text(l("Verzerrung: links = sauber · rechts = hart und dreckig (wie die Härte beim Beat)", "Distortion: left = clean · right = hard and dirty (like the beat's hardness)"))
+                .changed();
             ui.add_space(16.0);
             if ui.add(Button::new(l("▶ Anhören", "▶ Listen")).min_size(vec2(100.0, 32.0))).clicked() {
                 self.audition = Some(i);

@@ -84,6 +84,7 @@ pub fn gm_drum(k: DrumKind) -> u8 {
         DrumKind::Riser => 55,
         DrumKind::Drop => 52,
         DrumKind::Zap => 81,
+        DrumKind::TekkKick => 36,
         DrumKind::Off => 0,
     }
 }

@@ -325,15 +325,17 @@ pub enum DrumKind {
     Riser,
     Drop,
     Zap,
+    /// Hardtekk-Kick: stark verzerrt, langer Bass-Schwanz
+    TekkKick,
     Off,
 }
 
 impl DrumKind {
-    pub const ALL: [DrumKind; 15] = [
+    pub const ALL: [DrumKind; 16] = [
         DrumKind::Kick, DrumKind::Rumble, DrumKind::Snare, DrumKind::Clap,
         DrumKind::HatClosed, DrumKind::HatOpen, DrumKind::Crash, DrumKind::Tom,
         DrumKind::Rim, DrumKind::Shaker, DrumKind::Impact, DrumKind::Riser,
-        DrumKind::Drop, DrumKind::Zap, DrumKind::Off,
+        DrumKind::Drop, DrumKind::Zap, DrumKind::TekkKick, DrumKind::Off,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -351,6 +353,7 @@ impl DrumKind {
             DrumKind::Riser => "Riser",
             DrumKind::Drop => "Drop",
             DrumKind::Zap => "Zap",
+            DrumKind::TekkKick => "Tekk Kick",
             DrumKind::Off => l("— aus —", "— off —"),
         }
     }
@@ -370,6 +373,7 @@ impl DrumKind {
             DrumKind::Riser => l("Rauschen, das ansteigt – kündigt etwas an", "Rising noise – announces something"),
             DrumKind::Drop => l("Rauschen, das abfällt – nach dem großen Moment", "Falling noise – after the big moment"),
             DrumKind::Zap => l("Laser-„Piu“", "Laser \"pew\""),
+            DrumKind::TekkKick => l("Harte, verzerrte Hardtekk-Kick – der Bass knallt", "Hard, distorted hardtekk kick – the bass slams"),
             DrumKind::Off => l("Pad stumm", "Pad muted"),
         }
     }
@@ -393,11 +397,14 @@ pub struct Pad {
     pub level: f32,
     pub reverb: f32,
     pub delay: f32,
+    /// Härte (Verzerrung) 0..1, 0 = sauber
+    #[serde(default)]
+    pub drive: f32,
 }
 
 impl Pad {
     pub fn new(kind: DrumKind) -> Self {
-        Pad { kind, tune: 0.0, decay: 0.5, level: 0.8, reverb: kind.default_reverb(), delay: 0.0 }
+        Pad { kind, tune: 0.0, decay: 0.5, level: 0.8, reverb: kind.default_reverb(), delay: 0.0, drive: 0.0 }
     }
 }
 
@@ -575,6 +582,40 @@ pub const BEAT_STYLES: &[BeatStyle] = &[
             tr(DrumKind::Kick, 0.50, 0.0, "x...x...x...x..."),
         ],
     },
+    // Am Ende angehängt, damit gespeicherte Stil-Nummern (beat.style, beat_keys) gleich bleiben.
+    BeatStyle {
+        names: ("Tekk", "Tekk"),
+        hints: ("Hardtekk: schnelle, harte Kick mit Bumm-Schwanz, Bass und offene Hats dazwischen, Snare-Wirbel und Kick-Roll vor jedem 4. Takt. Tempo hoch auf 150–165 BPM!", "Hardtekk: fast, hard kick with a booming tail, bass and open hats in between, snare roll and kick roll before every 4th bar. Turn the tempo up to 150–165 BPM!"),
+        tracks: &[
+            // Kick aus drei Schichten: Kick + kurzes verzerrtes Rumble (Bumm) + Zap-Klick (Biss)
+            tr(DrumKind::Kick, 0.45, 1.0, concat!("x...x...x...x...", "x...x...x...x...", "x...x...x...x...", "x...x...x...x.xx")),
+            tr(DrumKind::Rumble, 0.05, 2.0, concat!("g...g...g...g...", "g...g...g...g...", "g...g...g...g...", "g...g...g...g.gg")),
+            tr(DrumKind::Zap, 0.0, 12.0, concat!("g...g...g...g...", "g...g...g...g...", "g...g...g...g...", "g...g...g...g.gg")),
+            // Bass auf dem Offbeat
+            tr(DrumKind::Rumble, 0.0, 7.0, concat!("..o...o...o...o.", "..o...o...o...o.", "..o...o...o...o.", "..o...o...o.....")),
+            tr(DrumKind::HatOpen, 0.20, 0.0, "..x...x...x...x."),
+            tr(DrumKind::HatClosed, 0.50, 0.0, ".g.g.g.g.g.g.g.g"),
+            tr(DrumKind::Clap, 0.30, 0.0, "....x.......x..."),
+            tr(DrumKind::Snare, 0.30, 2.0, concat!("................", "................", "................", "........o.o.oooo")),
+            tr(DrumKind::Crash, 0.50, 0.0, concat!("o...............", "................", "................", "................")),
+            tr(DrumKind::Riser, 0.50, 0.0, concat!("................", "................", "o...............", "................")),
+        ],
+    },
+    BeatStyle {
+        names: ("Tekk 2", "Tekk 2"),
+        hints: ("Harter Hardtekk: verzerrte Tekk-Kick, deren Bass bis zum nächsten Schlag durchknallt, Offbeat-Bass, Snare + Clap auf 2 und 4, Wirbel und Pause vor dem Drop. Tempo auf 170–180 BPM!", "Hard hardtekk: distorted tekk kick whose bass slams right up to the next hit, offbeat bass, snare + clap on 2 and 4, roll and a gap before the drop. Tempo to 170–180 BPM!"),
+        tracks: &[
+            // Takt 4: letzter Schlag Pause, dann knallt die 1 wieder rein
+            tr(DrumKind::TekkKick, 0.55, 0.0, concat!("x...x...x...x...", "x...x...x...x...", "x...x...x...x...", "x...x...x.......")),
+            tr(DrumKind::Rumble, 0.0, 12.0, concat!("..o...o...o...o.", "..o...o...o...o.", "..o...o...o...o.", "..o...o.........")),
+            tr(DrumKind::HatOpen, 0.15, 2.0, "..x...x...x...x."),
+            tr(DrumKind::HatClosed, 0.40, 0.0, "gogggogggogggogg"),
+            tr(DrumKind::Clap, 0.25, 0.0, "....x.......x..."),
+            tr(DrumKind::Snare, 0.25, 3.0, concat!("....o.......o...", "....o.......o...", "....o.......o...", "....o...oooooooo")),
+            tr(DrumKind::Crash, 0.45, 0.0, concat!("x...............", "................", "................", "................")),
+            tr(DrumKind::Riser, 0.40, 0.0, concat!("................", "................", "........o.......", "................")),
+        ],
+    },
 ];
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
@@ -583,15 +624,46 @@ pub struct BeatCfg {
     pub vol: f32,
     #[serde(default = "default_bpm")]
     pub bpm: f32,
+    /// Klang des Beats, alle 0..1, 0.5 = so wie der Stil gebaut ist (außer Härte: 0 = sauber)
+    #[serde(default = "half")]
+    pub bright: f32,
+    #[serde(default)]
+    pub drive: f32,
+    #[serde(default = "half")]
+    pub tune: f32,
+    #[serde(default = "half")]
+    pub length: f32,
+    #[serde(default = "half")]
+    pub reverb: f32,
 }
 
 fn default_bpm() -> f32 {
     DEFAULT_BPM
 }
+fn half() -> f32 {
+    0.5
+}
 
 impl Default for BeatCfg {
     fn default() -> Self {
-        BeatCfg { style: 0, vol: 0.8, bpm: DEFAULT_BPM }
+        BeatCfg { style: 0, vol: 0.8, bpm: DEFAULT_BPM, bright: 0.5, drive: 0.0, tune: 0.5, length: 0.5, reverb: 0.5 }
+    }
+}
+
+impl BeatCfg {
+    /// Tonhöhe in Halbtönen (−12..+12)
+    pub fn tune_semis(&self) -> f32 {
+        ((self.tune - 0.5) * 24.0).round()
+    }
+    /// Klang-Regler zurück auf die Grundstellung
+    pub fn reset_sound(&mut self) {
+        let d = BeatCfg::default();
+        (self.bright, self.drive, self.tune, self.length, self.reverb) = (d.bright, d.drive, d.tune, d.length, d.reverb);
+    }
+    /// Hallanteil für einen Drum-Sound: 0 = trocken, 0.5 = Standard des Sounds, 1 = viel
+    pub fn reverb_for(&self, base: f32) -> f32 {
+        let x = self.reverb.clamp(0.0, 1.0);
+        if x < 0.5 { base * x * 2.0 } else { base + (x - 0.5) * 2.0 * (0.8 - base).max(0.0) }
     }
 }
 
@@ -897,6 +969,9 @@ impl Config {
             }
         }
         self.beat.style = self.beat.style.min(BEAT_STYLES.len() - 1);
+        for v in [&mut self.beat.bright, &mut self.beat.drive, &mut self.beat.tune, &mut self.beat.length, &mut self.beat.reverb] {
+            *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
+        }
         self.beat.vol = self.beat.vol.clamp(0.0, 1.0);
         if self.beat_keys.len() != 128 {
             self.beat_keys = default_beat_keys();

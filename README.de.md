@@ -96,8 +96,23 @@ Unter dem MPK-Bild liegt die **Beat-Leiste**:
 | **Dunkler Puls** | 1 | nur schwerer Puls + leise Hats, für ruhige Stellen |
 | **Breakdown** | 4 | ohne Kick, Riser + Snare-Wirbel → danach umschalten = Drop |
 | Techno · Minimal · Breakbeat · Nur Kick | 1 | einfache Grund-Beats |
+| **Tekk** | 4 | Hardtekk: harte Kick mit Bumm-Schwanz, Offbeat-Bass + offene Hats, Snare-Wirbel und Kick-Roll in jeden 4. Takt. Tempo auf 150–165 BPM stellen |
+| **Tekk 2** | 4 | härter: verzerrte *Tekk Kick*, deren Bass bis zum nächsten Schlag durchknallt, Offbeat-Bass, Snare + Clap auf 2 und 4, Wirbel und Pause vor dem Drop. 170–180 BPM |
 
 - Bei mehrtaktigen Beats zeigt „Takt 2/4“, wo man gerade ist.
+- Mit den **Klang**-Reglern (zweite Zeile der Beat-Leiste) stellst du den Beat ein, egal welcher
+  Stil läuft. Doppelklick auf einen Regler = Grundstellung, **Zurücksetzen** = alle zurück. Die Pads
+  bleiben, wie sie sind.
+
+  | Regler | links · Mitte · rechts |
+  |---|---|
+  | **Helligkeit** | dumpf und weich · normal · mehr Höhen, mehr Zisch |
+  | **Härte** | sauber · … · harte, dreckige Verzerrung (für Tekk aufdrehen) |
+  | **Tonhöhe** | alle Drums tiefer / höher, ±12 Halbtöne (tiefer = mehr Bass in der Kick) |
+  | **Länge** | kurz und knackig · normal · lang und dröhnend |
+  | **Hall** | trocken · wie der Stil gebaut ist · großer Raum |
+
+  Für richtig harten Tekk: **Tekk 2**, 175 BPM, Härte auf ¾, Helligkeit etwas rechts, Länge etwas rechts.
 - **Tempo** (60–180 BPM, Standard 122): mit **−/+**, Zahl ziehen/eintippen oder **Tap** (mehrmals im Takt
   klicken, z. B. passend zu einem Lied). Das Tempo gilt für Beat, Echo und die MIDI-Datei von „Behalten“.
 - Die 16 Lichter zeigen, wo der Beat gerade ist (große Punkte = Schläge, grün = Kick)
@@ -171,8 +186,8 @@ Regler: ziehen (hoch/rechts = mehr), Mausrad, **Shift** = fein, **Doppelklick** 
 ![Pad-Editor](docs/screenshots/pads.png)
 
 - EDIT an, Pad anschlagen → Sound antippen (oder **🎲 Zufall**): Kick, Rumble, Snare, Clap, Hat zu, Hat offen,
-  Crash, Tom, Rim, Shaker, Impact, Riser, Drop, Zap oder *aus*
-- Pro Pad: Tune (±24 Halbtöne), Länge, Lautstärke, Hall, Delay
+  Crash, Tom, Rim, Shaker, Impact, Riser, Drop, Zap, Tekk Kick oder *aus*
+- Pro Pad: Tune (±24 Halbtöne), Länge, Lautstärke, Hall, Delay, **Härte** (Verzerrung, z. B. für eine Tekk Kick)
 - Bank A / Bank B = 16 Pads
 
 **Pads einlernen:** Weil der MPK je nach Programm andere Noten sendet (bei „FLStudio20“ z. B.

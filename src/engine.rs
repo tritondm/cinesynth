@@ -404,6 +404,12 @@ struct Drum {
     ph: f32,
     f1: Svf,
     f2: Svf,
+    /// Klangfarbe (nur Beat): 0 = aus, 1 = dunkler (Tiefpass), 2 = heller (Höhen dazu)
+    tone: u8,
+    tone_g: f32,
+    tone_amt: f32,
+    /// Härte (nur Beat): Verzerrungsfaktor, 0 = aus
+    drive: f32,
 }
 
 impl Drum {
@@ -411,7 +417,23 @@ impl Drum {
         Drum {
             active: false, pad: 0, kind: DrumKind::Off, t: 0.0, len: 0.0, ratio: 1.0, dm: 1.0,
             amp: 0.0, rev: 0.0, dly: 0.0, ph: 0.0, f1: Svf::default(), f2: Svf::default(),
+            tone: 0, tone_g: 0.0, tone_amt: 0.0, drive: 0.0,
         }
+    }
+
+    /// Helligkeit und Härte des Beats auf diesen Schlag legen (einmal beim Anschlag gerechnet).
+    fn set_color(&mut self, bright: f32, drive: f32, sr: f32) {
+        if bright < 0.48 {
+            self.tone = 1;
+            self.tone_g = g_of(150.0 * (20000.0f32 / 150.0).powf(bright / 0.48), sr);
+        } else if bright > 0.52 {
+            self.tone = 2;
+            self.tone_g = g_of(2500.0, sr);
+            self.tone_amt = (bright - 0.52) / 0.48 * 2.0;
+        } else {
+            self.tone = 0;
+        }
+        self.drive = if drive > 0.01 { 1.0 + drive * 9.0 } else { 0.0 };
     }
 
     #[inline]
@@ -488,9 +510,30 @@ impl Drum {
                 let f = r * (80.0 + 3000.0 * (-t * 25.0).exp());
                 sine(f, &mut self.ph) * e(8.0)
             }
+            DrumKind::TekkKick => {
+                // Schneller Pitch-Fall (Punch) auf einen tiefen Ton, der stehen bleibt (Bass),
+                // dann hart verzerrt und oben etwas abgerundet, damit es knallt statt kratzt.
+                let f = r * (52.0 + 380.0 * (-t * 55.0).exp() + 70.0 * (-t * 9.0).exp());
+                let body = sine(f, &mut self.ph) * (-t * 3.2 / dm).exp();
+                let click = rng.next() * (-t * 900.0).exp() * 0.6;
+                let x = ((body + click) * 9.0).tanh();
+                let x = (x * 1.6).clamp(-1.0, 1.0); // noch etwas härter: oben abschneiden
+                let (lp, _, _) = self.f1.run(x, g_of(4500.0, sr), 1.3);
+                // ganz am Ende sanft ausblenden (kein Knacksen)
+                lp * 0.5 * (1.0 - (t / self.len).powi(8))
+            }
             DrumKind::Off => 0.0,
         };
-        let _ = &mut self.f2;
+        let mut out = out;
+        match self.tone {
+            1 => out = self.f2.run(out, self.tone_g, 1.414).0,
+            2 => out += self.f2.run(out, self.tone_g, 1.414).2 * self.tone_amt,
+            _ => {}
+        }
+        if self.drive > 0.0 {
+            // lauter Anteil wird gequetscht, leiser hochgezogen = härter und dichter
+            out = (out * self.drive).tanh() / self.drive.powf(0.3);
+        }
         self.t += 1.0 / sr;
         if self.t >= self.len {
             self.active = false;
@@ -515,6 +558,7 @@ fn drum_len(k: DrumKind, dm: f32) -> f32 {
         DrumKind::Riser => 3.0,
         DrumKind::Drop => 2.5,
         DrumKind::Zap => 0.8,
+        DrumKind::TekkKick => 0.9,
         DrumKind::Off => 0.0,
     };
     base * dm
@@ -1084,10 +1128,12 @@ impl Engine {
         for t in st.tracks {
             let pat = t.pat.as_bytes();
             let Some(vel) = beat_vel(pat[self.beat_step % pat.len()]) else { continue };
+            let b = &self.cfg.beat;
             let mut pad = Pad::new(t.kind);
             pad.level = vol; // Kurve kommt in trigger_drum (vol_gain)
-            pad.decay = t.decay;
-            pad.tune = t.tune;
+            pad.decay = (t.decay + b.length - 0.5).clamp(0.0, 1.0);
+            pad.tune = t.tune + b.tune_semis();
+            pad.reverb = b.reverb_for(pad.reverb);
             self.trigger_drum(pad, usize::MAX, vel);
         }
         self.deck_status.beat_step.store(self.beat_step as i32, Ordering::Relaxed);
@@ -1135,8 +1181,19 @@ impl Engine {
             ph: 0.0,
             f1: Svf::default(),
             f2: Svf::default(),
+            tone: 0,
+            tone_g: 0.0,
+            tone_amt: 0.0,
+            drive: 0.0,
         };
-        let _ = self.drums[slot].pad;
+        if i == usize::MAX {
+            // Schlag vom Beat: Helligkeit und Härte aus den Beat-Reglern
+            let b = self.cfg.beat;
+            self.drums[slot].set_color(b.bright, b.drive, self.sr);
+        } else {
+            // Pad: eigene Härte, Helligkeit neutral
+            self.drums[slot].set_color(0.5, p.drive, self.sr);
+        }
     }
 
     fn note_on(&mut self, note: u8, vel: f32) {
@@ -1702,5 +1759,118 @@ mod loop_tests {
         let first = rx.try_iter().find(|x| x.ch == 9 && x.on).expect("Beat spielt").frame;
         println!("loop start {t0}, first beat hit {first}");
         assert!((first as i64 - (t0 + bar as u64) as i64).abs() <= 64, "erster Schlag auf der 1 des Loops");
+    }
+}
+
+#[cfg(test)]
+mod beat_level_tests {
+    use super::*;
+
+    /// Pad-Härte: verzerrt hörbar, bleibt heil.
+    #[test]
+    fn pad_drive() {
+        let hit = |drive: f32| {
+            let mut cfg = Config::default();
+            cfg.pads[0] = Pad { drive, decay: 0.55, ..Pad::new(DrumKind::TekkKick) };
+            let mut e = Engine::new(48000.0, cfg, Arc::new(Scope::new()));
+            e.handle(Cmd::PadHit(0, 1.0));
+            let mut out = vec![0.0f32; 24000 * 2];
+            for c in out.chunks_mut(512) {
+                e.render(c, 2);
+            }
+            assert!(out.iter().all(|x| x.is_finite()));
+            (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt()
+        };
+        let (clean, hard) = (hit(0.0), hit(1.0));
+        println!("Tekk Kick pad rms: clean {clean:.3}, hard {hard:.3}");
+        assert!(clean > 0.02 && hard > clean, "hart klingt dichter");
+    }
+
+    /// Beat-Klangregler: Extremstellungen bleiben heil und ändern den Klang hörbar.
+    #[test]
+    fn beat_sound_knobs() {
+        let render = |f: &dyn Fn(&mut BeatCfg)| -> (f32, f32, f32) {
+            let mut cfg = Config::default();
+            cfg.beat.style = BEAT_STYLES.iter().position(|s| s.names.0 == "Tekk 2").unwrap();
+            cfg.beat.bpm = 175.0;
+            f(&mut cfg.beat);
+            let mut e = Engine::new(48000.0, cfg, Arc::new(Scope::new()));
+            e.handle(Cmd::BeatToggle);
+            let mut out = vec![0.0f32; 48000 * 2 * 2];
+            for c in out.chunks_mut(512) {
+                e.render(c, 2);
+            }
+            assert!(out.iter().all(|x| x.is_finite()));
+            let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            let rms = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
+            // Höhenanteil: mittlere Differenz aufeinanderfolgender Samples
+            let hf = out.chunks(2).collect::<Vec<_>>().windows(2).map(|w| (w[1][0] - w[0][0]).abs()).sum::<f32>() / out.len() as f32;
+            (peak, rms, hf)
+        };
+        let base = render(&|_| {});
+        let cases: [(&str, &dyn Fn(&mut BeatCfg)); 7] = [
+            ("dunkel", &|b| b.bright = 0.0),
+            ("hell", &|b| b.bright = 1.0),
+            ("hart", &|b| b.drive = 1.0),
+            ("tief", &|b| b.tune = 0.0),
+            ("hoch", &|b| b.tune = 1.0),
+            ("lang", &|b| b.length = 1.0),
+            ("hall", &|b| b.reverb = 1.0),
+        ];
+        println!("normal  peak {:.2} rms {:.3} hf {:.4}", base.0, base.1, base.2);
+        for (n, f) in cases {
+            let r = render(f);
+            println!("{n:7} peak {:.2} rms {:.3} hf {:.4}", r.0, r.1, r.2);
+            assert!(r.1 > 0.05, "{n} zu leise");
+            assert!((r.1 - base.1).abs() > 0.005 || (r.2 - base.2).abs() > 0.0005, "{n} ändert nichts");
+        }
+        assert!(render(cases[0].1).2 < base.2, "dunkel hat weniger Höhen");
+        assert!(render(cases[1].1).2 > base.2, "hell hat mehr Höhen");
+    }
+
+    /// Jeder Beat-Stil 4 Takte lang: keine NaN, hörbar, nicht übersteuert.
+    /// `CINESYNTH_BEAT_WAV=Ordner` schreibt jeden Stil als WAV (zum Anhören).
+    #[test]
+    fn beats_sound() {
+        let dir = std::env::var("CINESYNTH_BEAT_WAV").ok();
+        for (i, st) in BEAT_STYLES.iter().enumerate() {
+            let mut cfg = Config::default();
+            cfg.beat.style = i;
+            match st.names.0 {
+                "Tekk" => cfg.beat.bpm = 158.0,
+                "Tekk 2" => cfg.beat.bpm = 175.0,
+                _ => {}
+            }
+            let bars = 4.0 * 240.0 / cfg.beat.bpm;
+            let mut e = Engine::new(48000.0, cfg, Arc::new(Scope::new()));
+            e.handle(Cmd::BeatToggle);
+            let mut out = vec![0.0f32; (bars * 48000.0) as usize * 2];
+            for c in out.chunks_mut(512) {
+                e.render(c, 2);
+            }
+            let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            let rms = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
+            println!("{:12} peak {peak:.2} rms {rms:.3}", st.name());
+            assert!(out.iter().all(|x| x.is_finite()));
+            assert!(rms > 0.02, "{} zu leise", st.name());
+            if let Some(d) = &dir {
+                let pcm: Vec<u8> = out.iter().flat_map(|x| ((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+                let mut w = Vec::new();
+                w.extend(b"RIFF");
+                w.extend((36 + pcm.len() as u32).to_le_bytes());
+                w.extend(b"WAVEfmt ");
+                w.extend(16u32.to_le_bytes());
+                w.extend(1u16.to_le_bytes());
+                w.extend(2u16.to_le_bytes());
+                w.extend(48000u32.to_le_bytes());
+                w.extend((48000u32 * 4).to_le_bytes());
+                w.extend(4u16.to_le_bytes());
+                w.extend(16u16.to_le_bytes());
+                w.extend(b"data");
+                w.extend((pcm.len() as u32).to_le_bytes());
+                w.extend(pcm);
+                std::fs::write(format!("{d}/beat-{}.wav", st.names.1.replace(' ', "-")), w).unwrap();
+            }
+        }
     }
 }

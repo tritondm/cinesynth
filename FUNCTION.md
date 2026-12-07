@@ -101,7 +101,13 @@ Engine (pro 32-Sample-Block): six_wait < Blocklänge? → (auf der „1“: bar_
 - Die Beat-Drums laufen über dieselbe Funktion wie die Pads (`trigger_drum`, mit `Pad::new(kind)`
   als Einstellung) → sie haben denselben Klang, kommen in den Hall und werden vom Rekorder als
   Kanal-10-Noten mitgeschrieben. Keine Allokation im Audio-Thread.
-- Gespeichert wird nur Stil und Lautstärke (`Config.beat`), nicht ob der Beat läuft.
+- **Klang-Regler** `Config.beat.{bright, drive, tune, length, reverb}` (0..1, Grundstellung 0,5 bzw.
+  Härte 0) gelten nur für Beat-Schläge (`trigger_drum` mit `i == usize::MAX`): Tonhöhe und Länge
+  verschieben `tune`/`decay` der Spur, Hall skaliert den Standard-Hall des Sounds (`reverb_for`).
+  Helligkeit und Härte rechnet `Drum::set_color` einmal beim Anschlag: links SVF-Tiefpass
+  20 kHz→150 Hz, rechts Hochpass-Anteil ab 2,5 kHz dazu (bis ×2); Härte = `tanh(x·d)/d^0,3`
+  mit d = 1…10 (laut gequetscht, leise hochgezogen, wird etwas lauter). Test `beat_sound_knobs`.
+- Gespeichert wird Stil, Lautstärke, Tempo und Klang (`Config.beat`), nicht ob der Beat läuft.
   Panik (■) stoppt den Beat.
 - **Takt-Uhr:** `six` (Sechzehntel-Zähler) und `six_wait` (Frames bis zum nächsten) laufen immer,
   auch ohne Beat. Bei `six % 16 == 0` ist eine „1“ (`bar_start`). Der Beat startet immer auf einer
@@ -252,6 +258,7 @@ Noise  ─┘
 | Clap | Bandpass-Rauschen mit 3 kurzen Stößen (0/10/20 ms) + Ausklang |
 | Hats / Crash / Shaker | Hochpass-Rauschen mit verschiedenen Längen. Hat zu würgt Hat offen ab |
 | Tom, Rim, Zap | Sinus mit Pitch-Hüllkurven, Rim + Bandpass-Klick |
+| Tekk Kick | Sinus 500→52 Hz (schneller Fall, tiefer Ton bleibt) + Klick, `tanh(×9)`, hart begrenzt, Tiefpass 4,5 kHz |
 | Impact | Sub-Drop 110→30 Hz + Tiefpass-Rauschen, 6 s |
 | Riser / Drop | Bandpass-Rauschen, Frequenz steigt (200 Hz × 40) bzw. fällt, mit Lautstärkekurve |
 
@@ -395,6 +402,8 @@ sonst die eingebaute egui-Schrift. Zeitstempel für Aufnahmen über `date`, unte
 - `beat_plays_in_time` – alle Muster gültig; ein Takt Techno ergibt genau 4 Kicks auf den
   Schlägen (±1 Block) und die richtige Zahl Schläge; Panik stoppt den Beat; Beat-Tasten wechseln,
   stoppen (gleiche Taste / Stopp-Taste) und spielen keinen Synth-Ton
+- `beats_sound` (engine.rs) – jeder Beat-Stil 4 Takte: hörbar, keine NaN, gibt Peak/RMS aus;
+  `CINESYNTH_BEAT_WAV=<ordner> cargo test --release beats_sound` schreibt jeden Stil als WAV zum Anhören
 - `loop_tests` (engine.rs) – Loop nimmt sofort bzw. auf der „1“ auf, spielt nach der Länge ab,
   MUTE macht still, SOLO + MUTE löscht; Beat-Drums landen nicht im Loop; Overdub fügt hinzu;
   Panik stoppt, REC ARM startet wieder; ein während eines Loops gestarteter Beat kommt genau auf der „1“

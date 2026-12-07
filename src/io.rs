@@ -54,6 +54,7 @@ fn parse_mix(msg: &[u8]) -> Option<Ev> {
     match st & 0xF0 {
         0xB0 => midimix_cc(d1, d2).map(Ev::Mix),
         0x90 if d2 > 0 => midimix_note(d1).map(Ev::Mix),
+        0x80 | 0x90 if d1 == 27 => Some(Ev::Mix(crate::model::MixEv::SoloUp)),
         _ => None,
     }
 }

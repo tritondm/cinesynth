@@ -10,7 +10,7 @@ mod theme;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui::{self, *};
-use engine::{Cmd, DeckStatus, Scope};
+use engine::{Cmd, DeckStatus, LoopBuf, LoopState, Scope};
 use song::Song;
 use rec::{RecEv, Recorder, Take};
 use std::collections::VecDeque;
@@ -83,6 +83,15 @@ struct App {
     rng: u64,
     /// Zeitpunkte der letzten „Tap“-Klicks (Tempo antippen)
     taps: Vec<f64>,
+    /// Loop-Puffer je Spur (nur bei Loop-Spuren) und alte, bis die Engine sie losgelassen hat
+    loops: Vec<Option<Arc<LoopBuf>>>,
+    loop_graveyard: Vec<Arc<LoopBuf>>,
+    /// SOLO am MIDImix gedrückt (Zeitpunkt); „Behalten“ erst beim Loslassen,
+    /// damit SOLO + MUTE (Loop löschen) nicht auch noch eine Aufnahme speichert
+    solo_down: Option<f64>,
+    solo_used: bool,
+    /// Sendet das Gerät beim Loslassen von SOLO ein Note-Off? (sonst Zeitgrenze)
+    solo_up_seen: bool,
 }
 
 const BOLD: &str = "bold";
@@ -167,17 +176,49 @@ impl App {
             unsaved: false,
             last_save: Instant::now(),
             taps: vec![],
+            loops: vec![None; NUM_DECKS],
+            loop_graveyard: vec![],
+            solo_down: None,
+            solo_used: false,
+            solo_up_seen: false,
             rng: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1,
         };
         for i in 0..NUM_DECKS {
-            if let Some(path) = app.cfg.decks[i].path.clone() {
+            if app.cfg.decks[i].kind == DeckKind::Loop {
+                app.cfg.decks[i].kind = DeckKind::Song;
+                app.set_deck_kind(i, DeckKind::Loop);
+            } else if let Some(path) = app.cfg.decks[i].path.clone() {
                 app.load_deck(i, PathBuf::from(path));
             }
         }
         app
     }
 
+    /// Spur zum Lied- oder Loop-Platz machen. Ein Loop bekommt seinen eigenen Speicher
+    /// (hier angelegt, nie im Audio-Thread); ein Lied auf der Spur wird dabei entfernt.
+    fn set_deck_kind(&mut self, i: usize, kind: DeckKind) {
+        if self.cfg.decks[i].kind == kind && (kind == DeckKind::Song || self.loops[i].is_some()) {
+            return;
+        }
+        if kind == DeckKind::Loop {
+            self.clear_deck(i);
+            let sr = self.recorder.sr.load(std::sync::atomic::Ordering::Relaxed) as f32;
+            let b = Arc::new(LoopBuf::new(sr));
+            self.loops[i] = Some(b.clone());
+            let _ = self.tx.send(Cmd::LoopBuf(i, Some(b)));
+        } else {
+            let _ = self.tx.send(Cmd::LoopBuf(i, None));
+            if let Some(old) = self.loops[i].take() {
+                self.loop_graveyard.push(old);
+            }
+        }
+        self.cfg.decks[i].kind = kind;
+        // sofort an die Engine, damit REC ARM gleich richtig reagiert
+        self.sync();
+    }
+
     fn load_deck(&mut self, i: usize, path: PathBuf) {
+        self.set_deck_kind(i, DeckKind::Song);
         self.cfg.decks[i].path = Some(path.to_string_lossy().to_string());
         self.loading[i] = true;
         self.load_err[i] = None;
@@ -217,6 +258,7 @@ impl App {
         }
         // alte Lieder erst freigeben, wenn die Audio-Engine sie losgelassen hat
         self.graveyard.retain(|a| Arc::strong_count(a) > 1);
+        self.loop_graveyard.retain(|a| Arc::strong_count(a) > 1);
         // Dateien ins Fenster gezogen
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for path in dropped.into_iter().filter(|p| song::is_audio(p)) {
@@ -231,11 +273,20 @@ impl App {
             self.last_song_scan = Instant::now();
             self.song_list = song::scan(std::path::Path::new(&self.cfg.song_dir));
         }
-        // LEDs am MIDImix
+        // LEDs am MIDImix. Loop: blinkt = wartet auf die 1, an = nimmt auf
+        let blink = (ctx.input(|i| i.time) * 4.0) as i64 % 2 == 0;
         for s in 0..NUM_DECKS {
-            let playing = self.deck_status.is_playing(s);
+            let rec_led = if self.cfg.decks[s].kind == DeckKind::Loop {
+                match self.deck_status.loop_state(s) {
+                    LoopState::Armed | LoopState::StartArmed => blink,
+                    LoopState::Rec | LoopState::Dub => true,
+                    _ => false,
+                }
+            } else {
+                self.deck_status.is_playing(s)
+            };
             let muted = self.cfg.decks[s].mute;
-            self.midi.led(midimix_rec_led(s), playing);
+            self.midi.led(midimix_rec_led(s), rec_led);
             self.midi.led(midimix_mute_led(s), muted);
         }
     }
@@ -297,7 +348,7 @@ impl App {
     }
 
     fn step_song(&mut self, i: usize, dir: i32) {
-        if self.song_list.is_empty() {
+        if self.song_list.is_empty() || self.cfg.decks[i].kind == DeckKind::Loop {
             return;
         }
         let cur = self.cfg.decks[i].path.clone();
@@ -451,12 +502,24 @@ impl App {
             Ev::Mix(m) => {
                 let strip = match m {
                     MixEv::Knob { strip, .. } | MixEv::Fader { strip, .. } => Some(strip),
-                    MixEv::Mute(s) | MixEv::Rec(s) => Some(s),
+                    MixEv::Mute(s) | MixEv::Rec(s) | MixEv::SoloMute(s) => Some(s),
                     _ => None,
                 };
                 match m {
-                    MixEv::Rec(_) => {} // Start/Stop macht die Engine
-                    MixEv::Solo => self.keep_take(),
+                    MixEv::Rec(_) | MixEv::SoloMute(_) => {
+                        // Start/Stop/Aufnahme/Löschen macht die Engine
+                        self.solo_used = true;
+                    }
+                    MixEv::Solo => {
+                        self.solo_down = Some(now);
+                        self.solo_used = false;
+                    }
+                    MixEv::SoloUp => {
+                        self.solo_up_seen = true;
+                        if self.solo_down.take().is_some() && !self.solo_used {
+                            self.keep_take();
+                        }
+                    }
                     MixEv::BankLeft | MixEv::BankRight => {
                         if let Sel::Deck(i) = self.sel {
                             self.step_song(i, if m == MixEv::BankLeft { -1 } else { 1 });
@@ -479,6 +542,16 @@ impl App {
         let now = ctx.input(|i| i.time);
         while let Ok(e) = self.rx.try_recv() {
             self.on_event(e, now);
+        }
+        // SOLO ohne Note-Off beim Loslassen: nach kurzer Zeit „Behalten“
+        if let Some(t0) = self.solo_down {
+            if !self.solo_up_seen && now - t0 > 1.2 {
+                self.solo_down = None;
+                if !self.solo_used {
+                    self.keep_take();
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         self.deck_events(ctx);
         self.rec_events_tick();
@@ -1107,15 +1180,23 @@ impl App {
             p.rect_filled(mute_r, 5.0, if muted { t.orange } else { mix(t.bg_light, t.orange, if mresp.hovered() { 0.35 } else { 0.15 }) });
             p.text(mute_r.center(), Align2::CENTER_CENTER, "MUTE", reg(10.0), if muted { t.bg } else { t.fg_dim });
             let rresp = ui.interact(rec_r, ui.scope_id().with(("rec", s)), Sense::click());
-            p.rect_filled(rec_r, 5.0, if playing { t.red } else { mix(t.bg_light, t.red, if rresp.hovered() { 0.35 } else { 0.15 }) });
-            p.text(rec_r.center(), Align2::CENTER_CENTER, if playing { "■ STOP" } else { "▶ START" }, reg(10.0), if playing { t.bg } else { t.fg_dim });
+            let is_loop = self.cfg.decks[s].kind == DeckKind::Loop;
+            if is_loop {
+                let (txt, fill) = self.loop_button(s, now);
+                let bg = fill.unwrap_or(mix(t.bg_light, t.red, if rresp.hovered() { 0.35 } else { 0.15 }));
+                p.rect_filled(rec_r, 5.0, bg);
+                p.text(rec_r.center(), Align2::CENTER_CENTER, txt, reg(10.0), if fill.is_some() { t.bg } else { t.fg_dim });
+            } else {
+                p.rect_filled(rec_r, 5.0, if playing { t.red } else { mix(t.bg_light, t.red, if rresp.hovered() { 0.35 } else { 0.15 }) });
+                p.text(rec_r.center(), Align2::CENTER_CENTER, if playing { "■ STOP" } else { "▶ START" }, reg(10.0), if playing { t.bg } else { t.fg_dim });
+            }
             if mresp.clicked() {
                 self.cfg.decks[s].mute = !muted;
                 self.sel = Sel::Deck(s);
             }
             if rresp.clicked() {
                 self.sel = Sel::Deck(s);
-                let _ = self.tx.send(Cmd::DeckToggle(s));
+                let _ = self.tx.send(if is_loop { Cmd::LoopPress(s) } else { Cmd::DeckToggle(s) });
             }
             // Fader
             let ft = o.y + 0.59 * h;
@@ -1139,7 +1220,14 @@ impl App {
             let name_r = Rect::from_min_max(pos2(cx - sw * w * 0.47, o.y + 0.865 * h), pos2(cx + sw * w * 0.47, o.y + 0.955 * h));
             let nresp = ui.interact(name_r, ui.scope_id().with(("name", s)), Sense::click());
             p.rect_filled(name_r, 6.0, if nresp.hovered() { t.selection } else { t.bg_dark });
-            let label = if self.loading[s] {
+            let label = if is_loop {
+                let bars = self.cfg.decks[s].loop_bars;
+                if self.deck_status.loop_len[s].load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                    lf!("∞ Loop · {} T.", "∞ Loop · {} bars", bars)
+                } else {
+                    l("∞ Loop leer", "∞ Loop empty").to_string()
+                }
+            } else if self.loading[s] {
                 l("lädt …", "loading …").to_string()
             } else if let Some(sg) = &self.songs[s] {
                 sg.name.clone()
@@ -1150,9 +1238,13 @@ impl App {
             };
             let max_chars = ((sw * w) / 7.5) as usize;
             let short: String = if label.chars().count() > max_chars { label.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…" } else { label };
-            let has = self.songs[s].is_some();
+            let has = self.songs[s].is_some() || (is_loop && self.deck_status.loop_len[s].load(std::sync::atomic::Ordering::Relaxed) > 0);
             p.text(name_r.center() - vec2(0.0, 3.0), Align2::CENTER_CENTER, short, reg(11.0), if has { t.fg } else { t.fg_dim });
-            if let Some(sg) = &self.songs[s] {
+            if let Some(frac) = is_loop.then(|| self.loop_frac(s)).flatten() {
+                let bar = Rect::from_min_max(name_r.left_bottom() + vec2(6.0, -6.0), name_r.right_bottom() + vec2(-6.0, -3.0));
+                p.rect_filled(bar, 1.5, t.bg_light);
+                p.rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * frac, bar.bottom())), 1.5, col);
+            } else if let Some(sg) = self.songs[s].as_ref().filter(|_| !is_loop) {
                 let frac = (self.deck_status.frame(s) as f32 / sg.frames().max(1) as f32).clamp(0.0, 1.0);
                 let bar = Rect::from_min_max(name_r.left_bottom() + vec2(6.0, -6.0), name_r.right_bottom() + vec2(-6.0, -3.0));
                 p.rect_filled(bar, 1.5, t.bg_light);
@@ -1190,6 +1282,121 @@ impl App {
         }
     }
 
+    /// Wie viele Schläge noch bis zur nächsten „1“ (für „wartet …“)
+    fn beats_to_one(&self) -> u64 {
+        let six = self.deck_status.sixteenth.load(std::sync::atomic::Ordering::Relaxed);
+        (16 - six % 16) % 16 / 4 + 1
+    }
+
+    /// Text und Füllfarbe (None = nicht leuchtend) des REC-ARM-Knopfs einer Loop-Spur
+    fn loop_button(&self, s: usize, now: f64) -> (String, Option<Color32>) {
+        let t = self.theme;
+        let blink = (now * 4.0) as i64 % 2 == 0;
+        match self.deck_status.loop_state(s) {
+            LoopState::Empty => ("● REC".into(), None),
+            LoopState::Armed => (format!("● … {}", self.beats_to_one()), blink.then_some(t.red)),
+            LoopState::Rec => ("● REC".into(), Some(t.red)),
+            LoopState::Play => ("∞ PLAY".into(), Some(t.green)),
+            LoopState::Dub => ("⊕ DUB".into(), Some(t.orange)),
+            LoopState::Stopped => ("▶ START".into(), None),
+            LoopState::StartArmed => (format!("▶ … {}", self.beats_to_one()), blink.then_some(t.green)),
+        }
+    }
+
+    /// Position im Loop 0..1 (None = leer)
+    fn loop_frac(&self, s: usize) -> Option<f32> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let len = self.deck_status.loop_len[s].load(Relaxed);
+        if len == 0 && self.deck_status.loop_state(s) != LoopState::Rec {
+            return None;
+        }
+        Some((self.deck_status.pos[s].load(Relaxed) as f32 / len.max(1) as f32).clamp(0.0, 1.0))
+    }
+
+    fn ed_loop(&mut self, ui: &mut Ui, i: usize) {
+        let t = self.theme;
+        let col = t.sound_color(i);
+        let now = ui.input(|x| x.time);
+        let st = self.deck_status.loop_state(i);
+        let beats = self.beats_to_one();
+        ui.add_space(6.0);
+        let (txt, colr) = match st {
+            LoopState::Empty => (l("Leer. ● Aufnehmen drücken (oder REC ARM am MIDImix), dann am MPK spielen.", "Empty. Press ● Record (or REC ARM on the MIDImix), then play on the MPK.").to_string(), t.fg_light),
+            LoopState::Armed => (lf!("Gleich geht's los … noch {} Schläge bis zur 1", "Get ready … {} beats to the one", beats), t.yellow),
+            LoopState::Rec => (l("● Nimmt auf: spiel jetzt! Hört nach der eingestellten Länge von selbst auf.", "● Recording: play now! Stops by itself after the set length.").to_string(), t.red),
+            LoopState::Play => (l("∞ Läuft. Nochmal drücken = etwas dazu aufnehmen (Overdub).", "∞ Playing. Press again = record more on top (overdub).").to_string(), t.green),
+            LoopState::Dub => (l("⊕ Overdub: was du jetzt spielst, kommt dazu. Nochmal drücken = fertig.", "⊕ Overdub: what you play now gets added. Press again = done.").to_string(), t.orange),
+            LoopState::Stopped => (l("Gestoppt. ▶ startet ihn wieder auf der nächsten 1.", "Stopped. ▶ starts it again on the next one.").to_string(), t.fg_light),
+            LoopState::StartArmed => (lf!("Startet in {} Schlägen …", "Starts in {} beats …", beats), t.yellow),
+        };
+        ui.horizontal(|ui| {
+            let (btxt, fill) = self.loop_button(i, now);
+            let main_txt = match st {
+                LoopState::Empty => l("● Aufnehmen", "● Record").to_string(),
+                LoopState::Play => l("⊕ Overdub", "⊕ Overdub").to_string(),
+                LoopState::Dub => l("✓ Overdub fertig", "✓ Overdub done").to_string(),
+                LoopState::Armed | LoopState::StartArmed => l("✕ Doch nicht", "✕ Cancel").to_string(),
+                _ => btxt,
+            };
+            let mut b = Button::new(RichText::new(main_txt).font(bold(14.0)).color(if fill.is_some() { t.bg } else { t.fg })).min_size(vec2(150.0, 32.0));
+            if let Some(f) = fill {
+                b = b.fill(f);
+            }
+            if ui.add_enabled(st != LoopState::Rec, b).clicked() {
+                let _ = self.tx.send(Cmd::LoopPress(i));
+            }
+            if matches!(st, LoopState::Play | LoopState::Dub | LoopState::Rec | LoopState::StartArmed)
+                && ui.add(Button::new(RichText::new("■ Stop").font(bold(14.0))).min_size(vec2(80.0, 32.0))).on_hover_text(l("Anhalten. Bei laufender Aufnahme wird sie verworfen.", "Stop. A recording in progress is thrown away.")).clicked()
+            {
+                let _ = self.tx.send(Cmd::LoopStop(i));
+            }
+            ui.checkbox(&mut self.cfg.decks[i].mute, l("Stumm", "Mute"));
+            if self.deck_status.loop_len[i].load(std::sync::atomic::Ordering::Relaxed) > 0
+                && ui.button(RichText::new(l("Löschen", "Clear")).color(t.red)).on_hover_text(l("Loop wegwerfen (am MIDImix: SOLO halten + MUTE)", "Throw the loop away (on the MIDImix: hold SOLO + MUTE)")).clicked()
+            {
+                let _ = self.tx.send(Cmd::LoopClear(i));
+            }
+        });
+        ui.label(RichText::new(txt).color(colr).font(reg(14.0)));
+        // Fortschritt mit Taktstrichen
+        let bars = self.cfg.decks[i].loop_bars as usize;
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(700.0), 18.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(r, 4.0, t.bg_light);
+        if let Some(frac) = self.loop_frac(i) {
+            let c = if st == LoopState::Rec { t.red } else if st == LoopState::Dub { t.orange } else { col };
+            p.rect_filled(Rect::from_min_max(r.min, pos2(r.left() + r.width() * frac, r.bottom())), 4.0, c);
+        }
+        let shown_bars = if self.deck_status.loop_len[i].load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            // Länge des aufgenommenen Loops (kann von der Einstellung abweichen)
+            let len = self.deck_status.loop_len[i].load(std::sync::atomic::Ordering::Relaxed) as f32;
+            let bar = self.recorder.sr.load(std::sync::atomic::Ordering::Relaxed) as f32 * 240.0 / self.cfg.beat.bpm;
+            (len / bar).round().max(1.0) as usize
+        } else {
+            bars
+        };
+        for b in 1..shown_bars {
+            let x = r.left() + r.width() * b as f32 / shown_bars as f32;
+            p.line_segment([pos2(x, r.top() + 2.0), pos2(x, r.bottom() - 2.0)], Stroke::new(1.5, t.bg));
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(l("LÄNGE (für die nächste Aufnahme)", "LENGTH (for the next recording)")).color(t.fg_dim).font(reg(12.0)));
+            for b in LOOP_BARS {
+                let txt = if b == 1 { l("1 Takt", "1 bar").to_string() } else { lf!("{} Takte", "{} bars", b) };
+                if chip_small(ui, t, &txt, self.cfg.decks[i].loop_bars == b, col).clicked() {
+                    self.cfg.decks[i].loop_bars = b;
+                }
+            }
+            let secs = self.cfg.decks[i].loop_bars as f32 * 240.0 / self.cfg.beat.bpm;
+            ui.label(RichText::new(lf!("= {:.1} s bei {:.0} BPM", "= {:.1} s at {:.0} BPM", secs, self.cfg.beat.bpm)).color(t.fg_dim).font(reg(12.0)));
+        });
+        ui.label(RichText::new(l(
+            "Aufgenommen wird nur, was du am MPK spielst (Tasten + Pads), nicht der Beat und keine Lieder. Hall und Echo der Sounds bleiben dran. Loops werden nicht gespeichert: ● Behalten nimmt alles auf, was du hörst.",
+            "Only what you play on the MPK is recorded (keys + pads), not the beat or songs. The sounds keep their reverb and echo. Loops are not saved: ● Keep records everything you hear.",
+        )).color(t.fg_dim).font(reg(11.0)));
+    }
+
     fn ed_deck(&mut self, ui: &mut Ui, i: usize) {
         let t = self.theme;
         let col = t.sound_color(i);
@@ -1201,10 +1408,32 @@ impl App {
                 (_, true, _) => ui.label(RichText::new(l("lädt …", "loading …")).color(t.yellow)),
                 (_, _, Some(e)) => ui.label(RichText::new(lf!("Fehler: {}", "Error: {}", e)).color(t.red)),
                 (Some(n), _, _) => ui.label(RichText::new(n).font(bold(16.0)).color(col)),
+                _ if self.cfg.decks[i].kind == DeckKind::Loop => ui.label(RichText::new(l("Looper", "Looper")).font(bold(16.0)).color(col)),
                 _ => ui.label(RichText::new(l("noch kein Lied: unten eins antippen oder eine Datei ins Fenster ziehen", "no song yet: tap one below or drag a file into the window")).color(t.fg_dim)),
             };
         });
-        if let Some(sg) = self.songs[i].clone() {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(l("AUF DIESER SPUR:", "ON THIS TRACK:")).color(t.fg_dim).font(reg(12.0)));
+            let kind = self.cfg.decks[i].kind;
+            if chip_small(ui, t, l("♪ Lied", "♪ Song"), kind == DeckKind::Song, col)
+                .on_hover_text(l("Ein Lied von der Platte abspielen", "Play a song file"))
+                .clicked()
+            {
+                self.set_deck_kind(i, DeckKind::Song);
+            }
+            if chip_small(ui, t, "∞ Loop", kind == DeckKind::Loop, col)
+                .on_hover_text(l("Was du am MPK spielst, aufnehmen und im Takt wiederholen", "Record what you play on the MPK and repeat it in time"))
+                .clicked()
+            {
+                self.set_deck_kind(i, DeckKind::Loop);
+            }
+        });
+        let is_loop = self.cfg.decks[i].kind == DeckKind::Loop;
+        if is_loop {
+            self.ed_loop(ui, i);
+        }
+        if let Some(sg) = self.songs[i].clone().filter(|_| !is_loop) {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let txt = if playing { "■ Stop" } else { "▶ Start" }; // gleich in beiden Sprachen
@@ -1247,6 +1476,9 @@ impl App {
                     ui.label(RichText::new(self.cfg.decks[i].fx[r].hint()).color(t.fg_dim).font(reg(11.0)));
                 });
             });
+        }
+        if is_loop {
+            return;
         }
         ui.add_space(10.0);
         ui.separator();
@@ -1335,7 +1567,7 @@ impl App {
         ui.label(RichText::new(l("EDIT drücken (oder E) → am MPK eine Taste, ein Pad oder einen Knob anfassen → unten Sound aussuchen oder 🎲 würfeln.", "Press EDIT (or E) → touch a key, pad or knob on the MPK → pick a sound below or roll 🎲.")).color(t.fg_light));
         ui.add_space(6.0);
         ui.label(RichText::new(l("Tipp: Fahr mit der Maus über etwas – dann steht da, was es macht.", "Tip: hover the mouse over anything – it tells you what it does.")).color(t.fg_dim));
-        ui.label(RichText::new(l("Mehr: MIDImix oben einschalten = eigene Lieder dazu abspielen · Pads falsch? Geräte-Menü oben → „Pads einlernen“", "More: switch on MIDImix at the top = play your own songs along · Pads wrong? Device menu at the top → \"Learn pads\"")).color(t.fg_dim).font(reg(12.0)));
+        ui.label(RichText::new(l("Mehr: MIDImix oben einschalten = eigene Lieder oder Loops dazu · Pads falsch? Geräte-Menü oben → „Pads einlernen“", "More: switch on MIDImix at the top = play your own songs or loops along · Pads wrong? Device menu at the top → \"Learn pads\"")).color(t.fg_dim).font(reg(12.0)));
     }
 
     fn ed_pad(&mut self, ui: &mut Ui, i: usize) {

@@ -655,6 +655,21 @@ pub fn eq_gain(v: f32) -> f32 {
     if v < 0.5 { (v / 0.5).powi(2) } else { 1.0 + (v - 0.5) * 2.0 }
 }
 
+/// Was auf einer MIDImix-Spur liegt: ein Lied von der Platte oder ein live aufgenommener Loop.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum DeckKind {
+    #[default]
+    Song,
+    Loop,
+}
+
+/// Erlaubte Loop-Längen in Takten (4/4)
+pub const LOOP_BARS: [u8; 4] = [1, 2, 4, 8];
+pub const DEFAULT_LOOP_BARS: u8 = 2;
+fn default_loop_bars() -> u8 {
+    DEFAULT_LOOP_BARS
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Deck {
     pub path: Option<String>,
@@ -664,12 +679,17 @@ pub struct Deck {
     pub looped: bool,
     pub fx: [Fx; 3],
     pub knob: [f32; 3],
+    #[serde(default)]
+    pub kind: DeckKind,
+    /// Länge eines neuen Loops in Takten (1, 2, 4, 8)
+    #[serde(default = "default_loop_bars")]
+    pub loop_bars: u8,
 }
 
 impl Default for Deck {
     fn default() -> Self {
         let fx = [Fx::Hall, Fx::Echo, Fx::Filter];
-        Deck { path: None, vol: 0.8, mute: false, looped: false, fx, knob: fx.map(|f| f.neutral()) }
+        Deck { path: None, vol: 0.8, mute: false, looped: false, fx, knob: fx.map(|f| f.neutral()), kind: DeckKind::Song, loop_bars: DEFAULT_LOOP_BARS }
     }
 }
 
@@ -684,6 +704,10 @@ pub enum MixEv {
     BankLeft,
     BankRight,
     Solo,
+    /// SOLO losgelassen (falls das Gerät Note-Off sendet)
+    SoloUp,
+    /// MUTE-Taste bei gehaltenem SOLO (Note 2, 5, 8 …): Loop der Spur löschen
+    SoloMute(usize),
 }
 
 const MM_KNOB_BASE: [u8; 8] = [16, 20, 24, 28, 46, 50, 54, 58];
@@ -714,7 +738,7 @@ pub fn midimix_note(note: u8) -> Option<MixEv> {
             match (note - 1) % 3 {
                 0 => Some(MixEv::Mute(s)),
                 2 => Some(MixEv::Rec(s)),
-                _ => None, // Solo-Funktion (mit gedrücktem SOLO)
+                _ => Some(MixEv::SoloMute(s)), // MUTE bei gehaltenem SOLO
             }
         }
         _ => None,
@@ -867,6 +891,11 @@ impl Config {
             self.pad_layout = 1;
         }
         self.pad_channel &= 0x0F;
+        for dk in &mut self.decks {
+            if !LOOP_BARS.contains(&dk.loop_bars) {
+                dk.loop_bars = DEFAULT_LOOP_BARS;
+            }
+        }
         self.beat.style = self.beat.style.min(BEAT_STYLES.len() - 1);
         self.beat.vol = self.beat.vol.clamp(0.0, 1.0);
         if self.beat_keys.len() != 128 {

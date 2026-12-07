@@ -16,7 +16,8 @@ die Farben kommen live aus dem Desktop-Theme.
 > einschalten, sie spielen dann Noten, aber Pads, Knobs und Mischpult passen sehr wahrscheinlich nicht.
 
 - **MPK Mini** → spielt Synth-Sounds (Tasten) und Drums/FX (Pads)
-- **MIDImix** → 8 Spuren, auf jeder liegt ein Lied (MP3/WAV/FLAC/OGG/M4A), dazu Lautstärke, Start/Stop und 3 Klang-Knobs
+- **MIDImix** → 8 Spuren, auf jeder liegt ein Lied (MP3/WAV/FLAC/OGG/M4A) oder ein live aufgenommener **Loop**, dazu Lautstärke, Start/Stop und 3 Klang-Knobs
+- **Looper**: 1–8 Takte vom MPK im Takt zum Beat aufnehmen, Overdub, Loops auf mehreren Spuren stapeln
 - Beide Controller sind in der Oberfläche **als Bild** zu sehen und leuchten mit
 - **EDIT-Modus**: am echten Gerät anfassen, was man ändern will → direkt programmieren
 - **● Behalten**: die App hört immer mit – ein Klick speichert die letzten 3 Minuten als WAV + MIDI
@@ -202,7 +203,9 @@ korrigieren: Pad auswählen → **🎯 Note neu einlernen**.
 | **MASTER** | Gesamtlautstärke (auch Synth und Pads) |
 | **3 Knobs pro Spur** | Klang. Standard: oben **Hall**, Mitte **Echo**, unten **Filter** |
 | **BANK ◀ / ▶** | voriges / nächstes Lied auf der *ausgewählten* Spur |
-| **SOLO** | **● Behalten** (letzte 3 Minuten speichern) |
+| **SOLO** | **● Behalten** (letzte 3 Minuten speichern, beim Loslassen von SOLO) · **SOLO halten + MUTE** löscht einen Loop |
+
+Eine Spur kann auch eine **Loop-Spur** sein, siehe [Looper](#looper--loops-auf-den-midimix-spuren).
 
 **Lied auf eine Spur legen:** EDIT an → an der Spur am MIDImix etwas bewegen (oder Spur im Bild
 anklicken) → Lied aus der Liste antippen. Oder: Audiodatei ins Fenster ziehen.
@@ -220,6 +223,60 @@ Die Liste kommt aus dem Ordner `~/Music` (2 Unterordner-Ebenen tief, Ordner im E
 
 Außerdem im Spur-Editor: Start/Stop, **Endlos wiederholen**, Stumm, Fortschrittsbalken zum
 Springen, *Spur leeren*.
+
+### Looper – Loops auf den MIDImix-Spuren
+
+Jede MIDImix-Spur kann statt eines Lieds eine **Loop-Spur** sein. Was du am MPK spielst, wird
+1, 2, 4 oder 8 Takte lang aufgenommen und wiederholt sich dann im Takt zum Beat. Danach kannst
+du etwas dazu aufnehmen (**Overdub**) und mehrere Loops auf mehreren Spuren übereinanderlegen.
+
+![Looper: Spur 5 und 7 laufen, Spur 6 nimmt gerade auf](docs/screenshots/loop-record.png)
+
+**Loop-Spur einrichten (einmal):** Spur auswählen (im MIDImix-Bild anklicken oder EDIT an →
+Fader der Spur bewegen) → im Spur-Editor unter *Auf dieser Spur* **∞ Loop** wählen. Die
+**Länge** (1, 2, 4 oder 8 Takte) daneben einstellen. Das wird gespeichert, z. B. Spur 1–4 bleiben
+Lieder, Spur 5–8 sind Loops.
+
+**Loop aufnehmen – Schritt für Schritt**
+
+1. **▶ Beat starten** (Leertaste). Er ist dein Metronom, und nach seinem Tempo richtet sich die
+   Loop-Länge. Ohne Beat geht es auch, dann startet die Aufnahme sofort.
+2. **REC ARM** der Loop-Spur drücken. Die LED **blinkt**, im Bild steht `● … 3`: Die Aufnahme
+   wartet auf die nächste **Eins** (Taktanfang) und zählt die Schläge herunter.
+3. Auf der Eins **leuchtet** die LED: **jetzt spielen** (Tasten und Pads). Nach der eingestellten
+   Länge hört die Aufnahme von selbst auf und der Loop läuft (`∞ PLAY`, grün).
+4. **REC ARM** nochmal → **Overdub** (`⊕ DUB`, orange): Was du jetzt spielst, kommt Runde für
+   Runde dazu. Wenn es passt, **REC ARM** noch einmal drücken.
+5. Weitere Loops auf anderen Spuren aufnehmen. Jeder startet auf einer Eins, deshalb passen alle
+   zusammen.
+
+![Overdub auf Spur 6](docs/screenshots/loop-overdub.png)
+
+| MIDImix (Loop-Spur) | Funktion |
+|---|---|
+| **REC ARM** | leer → aufnehmen (ab der nächsten Eins) · läuft → Overdub an/aus · gestoppt → auf der nächsten Eins wieder starten |
+| **MUTE** | Loop stumm. Er läuft im Takt weiter, beim Einschalten ist er also sofort wieder im Takt |
+| **Fader** | Lautstärke des Loops |
+| **3 Knobs** | Klang wie bei Lied-Spuren (Hall, Echo, Filter, Bässe, Mitten, Höhen) |
+| **SOLO halten + MUTE** | Loop **löschen** |
+| **LED REC ARM** | blinkt = wartet auf die Eins · an = Aufnahme / Overdub · aus = läuft oder leer |
+
+Im Spur-Editor gibt es dasselbe als Knöpfe, dazu **■ Stop** und **Löschen**, die Länge und einen
+Fortschrittsbalken mit Taktstrichen.
+
+**Gut zu wissen**
+
+- Aufgenommen wird nur, was **du am MPK spielst** (Tasten + Pads), **nicht der Beat** und keine
+  Lieder. Du kannst den Beat also stoppen oder wechseln, die Loops bleiben sauber.
+- Jeder Sound behält **seinen Hall und sein Echo**: Die laufen live über den Loop, Fahnen werden
+  am Loop-Ende nicht abgeschnitten.
+- Wird der Beat gestartet, während Loops laufen, wartet er auf die nächste Eins und kommt im
+  Takt dazu.
+- Die Länge steht beim Aufnehmen fest. Ändert man danach das Tempo, werden vorhandene Loops nicht
+  gedehnt (sie laufen dann neben dem Beat her). Also erst das Tempo einstellen.
+- **■ (Panik)** stoppt alle Loops und den Beat. Der Inhalt bleibt, REC ARM startet sie wieder.
+- Loops werden beim Beenden **nicht gespeichert**. **● Behalten** nimmt alles auf, was du hörst,
+  auch die Loops, als WAV + MIDI.
 
 ### Kopfzeile
 

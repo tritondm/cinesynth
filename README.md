@@ -18,7 +18,8 @@ Colours follow the desktop theme live.
 > knobs and the mixer will most likely not line up. There are no plans to support other hardware.
 
 - **MPK Mini** → plays synth sounds (keys) and drums/FX (pads)
-- **MIDImix** → 8 tracks, each holding a song (MP3/WAV/FLAC/OGG/M4A), with volume, start/stop and 3 tone knobs
+- **MIDImix** → 8 tracks, each holding a song (MP3/WAV/FLAC/OGG/M4A) or a **loop** you record live, with volume, start/stop and 3 tone knobs
+- **Looper**: record 1–8 bars from the MPK in time with the beat, overdub, stack loops on several tracks
 - Both controllers are **drawn on screen** and light up as you play
 - **EDIT mode**: touch what you want to change on the real device, then set it up right away
 - **● Keep**: the app is always listening. One click saves the last 3 minutes as WAV + MIDI
@@ -225,7 +226,9 @@ MPK, pads 1–8). To fix a single pad: select it → **Re-learn note**.
 | **MASTER** | overall volume (synth and pads too) |
 | **3 knobs per track** | tone. Default: top **Reverb**, middle **Echo**, bottom **Filter** |
 | **BANK ◀ / ▶** | previous / next song on the *selected* track |
-| **SOLO** | **● Keep** (save the last 3 minutes) |
+| **SOLO** | **● Keep** (save the last 3 minutes, when SOLO is released) · **hold SOLO + MUTE** clears a loop |
+
+A track can also be a **loop track**: see [Looper](#looper--record-loops-on-the-midimix-tracks).
 
 **Putting a song on a track:** EDIT on → move something on that track of the MIDImix (or
 click the track in the picture) → tap a song in the list. Or drag an audio file into the window.
@@ -243,6 +246,62 @@ The list comes from `~/Music` (2 sub-folder levels deep; the folder can be chang
 
 The track editor also has start/stop, **Loop forever**, mute, a progress bar for jumping, and
 *Clear track*.
+
+---
+
+## Looper – record loops on the MIDImix tracks
+
+Any MIDImix track can be a **loop track** instead of a song track. Play something on the MPK,
+it gets recorded for 1, 2, 4 or 8 bars and then repeats in time with the beat. You can then
+record more on top (**overdub**), and stack several loops on several tracks.
+
+![Looper: tracks 5 and 7 are playing, track 6 is recording](docs/screenshots/loop-record.png)
+
+**Set up a loop track (once):** select the track (click it in the MIDImix picture, or EDIT on →
+move its fader) → in the track editor under *On this track* choose **∞ Loop**. Pick the
+**length** (1, 2, 4 or 8 bars). The choice is saved; for example, tracks 1–4 can stay songs and
+tracks 5–8 can be loops.
+
+**Recording a loop: step by step**
+
+1. **▶ Start the beat** (space bar). It is your metronome, and the loop length follows its tempo.
+   Without a beat the loop still works, and recording starts right away.
+2. Press **REC ARM** on the loop track. The LED **blinks** and the button shows `● … 3`: the
+   recording waits for the next **one** (the start of a bar) and counts the beats.
+3. On the one the LED stays **lit**: **play now** (keys and pads). After the set length the
+   recording stops by itself and the loop plays (`∞ PLAY`, green).
+4. Press **REC ARM** again → **overdub** (`⊕ DUB`, orange): what you play now gets added to the
+   loop, pass after pass. Press **REC ARM** once more when you are done.
+5. Record more loops on other tracks. Each one starts on a one, so they all stay in time.
+
+![Overdub on track 6](docs/screenshots/loop-overdub.png)
+
+| MIDImix (loop track) | Function |
+|---|---|
+| **REC ARM** | empty → record (on the next one) · playing → overdub on/off · stopped → start again on the next one |
+| **MUTE** | mute the loop. It keeps running in time, so unmuting brings it back on the beat |
+| **Fader** | loop volume |
+| **3 knobs** | tone, same as on song tracks (reverb, echo, filter, bass, mids, highs) |
+| **hold SOLO + MUTE** | **clear** the loop |
+| **REC ARM LED** | blinks = waiting for the one · lit = recording / overdub · off = playing or empty |
+
+The track editor has the same functions as buttons, plus **■ Stop** and **Clear**, the length
+and a progress bar with bar lines.
+
+**Good to know**
+
+- Only what **you play on the MPK** is recorded (keys + pads), **not the beat** and not songs.
+  So you can stop the beat or switch its style, and the loops stay clean.
+- Each sound keeps **its reverb and echo**: they run live over the loop, so tails don't get cut
+  off at the loop end.
+- If the beat is started while loops are playing, it waits for the next one and comes in on the
+  beat.
+- The length is fixed when you record. Changing the tempo afterwards does not stretch existing
+  loops (they drift away from the beat), so set the tempo first.
+- **■ (panic)** stops all loops and the beat. The loops keep their content; REC ARM starts
+  them again.
+- Loops are **not saved** when you close the app. **● Keep** records everything you hear,
+  loops included, as WAV + MIDI.
 
 ---
 

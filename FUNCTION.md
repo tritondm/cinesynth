@@ -75,11 +75,11 @@ cinesynth/
   werden erst freigegeben, wenn die Engine sie losgelassen hat (`Arc::strong_count == 1`).
   So wird nie großer Speicher im Audio-Thread freigegeben (das könnte knacksen).
 
-## Beat-Sequenzer (`engine.rs`: `beat_tick`)
+## Beat-Sequenzer (`engine.rs`: `clock_tick`, `beat_step_play`)
 
 ```
 GUI:   ▶ / Leertaste ──Cmd::BeatToggle──► Engine
-Engine (pro 32-Sample-Block): beat_wait < Blocklänge? → Schritt spielen, beat_wait += 1/16-Länge
+Engine (pro 32-Sample-Block): six_wait < Blocklänge? → (auf der „1“: bar_start) → Schritt spielen, six_wait += 1/16-Länge
        Schritt spielen = für jede Zeile des Stils: 'x' laut / 'o' leise / '.' nichts → trigger_drum()
        ──► DeckStatus.beat_step (atomar, -1 = aus) ──► GUI zeichnet die 16 Lichter
 ```
@@ -103,6 +103,39 @@ Engine (pro 32-Sample-Block): beat_wait < Blocklänge? → Schritt spielen, beat
   Kanal-10-Noten mitgeschrieben. Keine Allokation im Audio-Thread.
 - Gespeichert wird nur Stil und Lautstärke (`Config.beat`), nicht ob der Beat läuft.
   Panik (■) stoppt den Beat.
+- **Takt-Uhr:** `six` (Sechzehntel-Zähler) und `six_wait` (Frames bis zum nächsten) laufen immer,
+  auch ohne Beat. Bei `six % 16 == 0` ist eine „1“ (`bar_start`). Der Beat startet immer auf einer
+  „1“: Läuft nichts im Takt (kein Beat, kein Loop), wird die Uhr zurückgesetzt und er startet
+  sofort, sonst wartet er (`beat_pending`) auf die nächste „1“, damit er zu den Loops passt.
+
+## Looper (`engine.rs`: `LoopBuf`, `LoopState`, `render_decks`)
+
+```
+render_chunk: Synth-Stimmen + Pad-Drums ──► cl/cr (trocken), crv/cdy (Hall-/Echo-Send, mono)
+              (Beat-Drums: Drum.pad == usize::MAX → nicht mitgeschnitten)
+render_decks: Loop-Spur liest LoopBuf[lpos] ─► EQ/Filter/Fader wie eine Song-Spur ─► Mix
+              Rec: LoopBuf[lpos] = Mitschnitt · Dub: LoopBuf[lpos] += Mitschnitt
+              Hall-/Echo-Anteil aus dem Puffer geht in den gemeinsamen Hall/Echo (Fahnen laufen live)
+bar_start:    Armed → Rec (Länge = Takte × Taktlänge, fest) · StartArmed → Play
+```
+
+- **Spur-Art** `Deck.kind` (`Song`/`Loop`) und `Deck.loop_bars` (1/2/4/8) stehen in der Config.
+  Wechselt eine Spur zu Loop, legt die **GUI** einen `LoopBuf` an (`App::set_deck_kind`) und
+  schickt ihn per `Cmd::LoopBuf` als `Arc` an die Engine. Alte Puffer kommen wie alte Lieder in
+  einen Friedhof (`loop_graveyard`) und werden erst freigegeben, wenn die Engine sie losgelassen hat.
+- **LoopBuf:** 4 × `AtomicU32` pro Frame (L, R, Hall-Send, Echo-Send), Platz für 8 Takte bei
+  60 BPM (≈ 24,6 MB je Loop-Spur bei 48 kHz). Lock-frei wie der Rekorder. Löschen setzt nur die
+  Länge auf 0; die erste Aufnahme überschreibt, deshalb muss nichts genullt werden.
+- **Zustände** (`LoopState`): `Empty → Armed → Rec → Play ⇄ Dub`, `Stop → Stopped → StartArmed → Play`.
+  REC ARM am MIDImix (`MixEv::Rec`) geht bei Loop-Spuren an `loop_press`, SOLO + MUTE
+  (`MixEv::SoloMute`, Noten 2, 5, 8 …) an `loop_clear`. Panik stoppt alle Loops (Inhalt bleibt).
+- **Status für die GUI** in `DeckStatus`: `loop_state`, `loop_len`, `pos` (Position im Loop),
+  `sixteenth` (für „noch 3 Schläge bis zur 1“). LEDs: REC ARM blinkt bei Armed/StartArmed,
+  leuchtet bei Rec/Dub.
+- Loop-Lautstärke `vol_gain(fader)` ohne den Song-Faktor 0,56: Standard-Fader ≈ 0 dB, der Loop
+  klingt so laut wie live gespielt.
+- **SOLO** speichert jetzt beim *Loslassen* (`MixEv::SoloUp`), damit SOLO + MUTE nicht auch eine
+  Aufnahme anlegt. Sendet das Gerät kein Note-Off für SOLO, speichert die GUI nach 1,2 s.
 
 ## Würfel und Hilfetexte
 
@@ -164,7 +197,7 @@ Config {
     pad_notes:   [u8; 16],       // eingelernte Note je Pad
     pad_channel: u8,             // MIDI-Kanal der Pads (eingelernt, Standard 10)
     knobs:       [usize; 8],     // K1–K8 → Parameter-Index
-    decks:       [Deck; 8],      // Song-Spuren: Pfad, Lautstärke, Mute, Loop, 3× (Fx, Wert)
+    decks:       [Deck; 8],      // MIDImix-Spuren: Lied oder Loop (kind, loop_bars), Pfad, Lautstärke, Mute, 3× (Fx, Wert)
     master, user_presets, song_dir, pad_layout
 }
 ```
@@ -271,7 +304,8 @@ rechts Hochpass 20 Hz→4 kHz. Beim Start blendet die Spur in wenigen ms ein (ke
 | Master | CC 62 |
 | MUTE | Note 1 · 4 · 7 · 10 · 13 · 16 · 19 · 22 |
 | REC ARM | Note 3 · 6 · 9 · 12 · 15 · 18 · 21 · 24 |
-| BANK L / R, SOLO | Note 25 / 26, 27 |
+| SOLO + MUTE | Note 2 · 5 · 8 · 11 · 14 · 17 · 20 · 23 (Loop löschen) |
+| BANK L / R, SOLO | Note 25 / 26, 27 (SOLO-Loslassen: Note-Off 27) |
 
 LEDs: Die App sendet Note On mit Anschlag 127/0 auf dieselben Noten zurück (`Midi::led`,
 nur bei Änderung). **Hinweis:** Die MIDImix-Belegung wurde noch nicht am echten Gerät
@@ -361,6 +395,9 @@ sonst die eingebaute egui-Schrift. Zeitstempel für Aufnahmen über `date`, unte
 - `beat_plays_in_time` – alle Muster gültig; ein Takt Techno ergibt genau 4 Kicks auf den
   Schlägen (±1 Block) und die richtige Zahl Schläge; Panik stoppt den Beat; Beat-Tasten wechseln,
   stoppen (gleiche Taste / Stopp-Taste) und spielen keinen Synth-Ton
+- `loop_tests` (engine.rs) – Loop nimmt sofort bzw. auf der „1“ auf, spielt nach der Länge ab,
+  MUTE macht still, SOLO + MUTE löscht; Beat-Drums landen nicht im Loop; Overdub fügt hinzu;
+  Panik stoppt, REC ARM startet wieder; ein während eines Loops gestarteter Beat kommt genau auf der „1“
 - `migrate_user_config` – prüft das Laden/Umstellen einer echten Config:
   `CINESYNTH_TEST_CFG=~/.config/cinesynth/config.toml cargo test --release migrate -- --nocapture`
 
@@ -375,6 +412,9 @@ aseqdump -p "MIDI Mix"         # was sendet der MIDImix
 ## Bekannte Grenzen / Ideen
 
 - Tempo gilt global; Lieder auf dem MIDImix werden nicht automatisch angepasst (Tempo per Tap angleichen)
+- Loops: Länge wird beim Aufnehmen festgelegt, Tempo-Änderung danach dehnt sie nicht; kein Undo
+  für Overdubs; Loops werden nicht gespeichert; SOLO + MUTE und SOLO-Loslassen sind noch nicht
+  am echten MIDImix geprüft
 - Beat-Stile sind fest eingebaut (noch kein eigener Step-Editor); Beat-Wechsel per Taste sofort, nicht erst am Taktende
 - Lieder werden komplett in den Speicher geladen (8 lange Lieder ≈ 400 MB)
 - Rekorder: Knob-Bewegungen werden nicht ins MIDI geschrieben (nur Noten)
@@ -395,3 +435,4 @@ aseqdump -p "MIDI Mix"         # was sendet der MIDImix
 7. Einsteigerfreundlicher gemacht: Beat-Leiste (Leertaste), 🎲 Würfel, Alltagsnamen + Hilfe beim Drüberfahren, „Los geht's in 4 Schritten“.
 8. Mehr Beats (Cinematic, Deep Techno, 4-Takt-Muster), Tempo einstellbar (inkl. Tap), Beats auf MIDI-Tasten, Oberfläche Deutsch/Englisch.
 9. Englisch als Standard, englische README mit Screenshots, Lautstärke-Kurve (Audio-Taper), Windows-Version und Arch-Paket (`paths.rs`, `packaging/`, Release-Workflow).
+10. Looper: jede MIDImix-Spur kann Lied oder Loop sein; Takt-Uhr für Beat und Loops, Aufnahme ab der „1“, Overdub, Löschen per SOLO + MUTE.

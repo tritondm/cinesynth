@@ -17,7 +17,8 @@ die Farben kommen live aus dem Desktop-Theme.
 
 - **MPK Mini** → spielt Synth-Sounds (Tasten) und Drums/FX (Pads)
 - **MIDImix** → 8 Spuren, auf jeder liegt ein Lied (MP3/WAV/FLAC/OGG/M4A) oder ein live aufgenommener **Loop**, dazu Lautstärke, Start/Stop und 3 Klang-Knobs
-- **Looper**: 1–8 Takte vom MPK im Takt zum Beat aufnehmen, Overdub, Loops auf mehreren Spuren stapeln
+- **Looper**: 1–8 Takte vom MPK im Takt zum Beat aufnehmen, Overdub, Loops auf mehreren Spuren stapeln.
+  **Noten-Loops** zeigen im Raster, was du gespielt hast: Noten ändern oder einen Loop ganz ohne Spielen zusammenklicken
 - Beide Controller sind in der Oberfläche **als Bild** zu sehen und leuchten mit
 - **EDIT-Modus**: am echten Gerät anfassen, was man ändern will → direkt programmieren
 - **● Behalten**: die App hört immer mit – ein Klick speichert die letzten 3 Minuten als WAV + MIDI
@@ -245,10 +246,55 @@ Jede MIDImix-Spur kann statt eines Lieds eine **Loop-Spur** sein. Was du am MPK 
 1, 2, 4 oder 8 Takte lang aufgenommen und wiederholt sich dann im Takt zum Beat. Danach kannst
 du etwas dazu aufnehmen (**Overdub**) und mehrere Loops auf mehreren Spuren übereinanderlegen.
 
+Es gibt zwei Arten Loops:
+
+- **♫ Noten-Loop** (empfohlen): merkt sich, **welche Tasten und Pads** du spielst. Du siehst die
+  Noten in einem Raster und kannst sie ändern oder einen Loop ganz ohne Spielen zusammenklicken.
+- **∞ Klang-Loop**: nimmt den **Klang** auf wie ein Tonband, auch Knob-Drehungen. Die Noten kann
+  man danach nicht mehr ändern.
+
+#### Der ♫ Looper (Noten-Loops)
+
+Oben in der Kopfzeile **♫ Looper** anklicken. Der Looper erscheint als eigene Karte, das
+MIDImix-Bild braucht man dafür nicht. **+ Neuer Loop** legt einen Noten-Loop auf die nächste freie
+Spur. Jeder Loop liegt trotzdem auf einer MIDImix-Spur (`Loop 3` = Spur 3). Fader, MUTE und
+REC ARM gehen also weiter.
+
+![Looper mit einem Noten-Loop: oben die Tasten, unten die Pads](docs/screenshots/loop-notes.png)
+
+Das Raster: **Zeilen** = Tasten (oben hoch, unten tief), darunter die **Pads**. **Spalten** =
+Sechzehntel. Die kräftigen Linien sind Takte (`1`, `2` …), die dünneren Schläge (`1.2`, `1.3` …).
+Während der Loop läuft, wandert ein Strich mit.
+
+| Im Raster | Was passiert |
+|---|---|
+| **Klick** auf eine freie Stelle | Note setzen (ein Sechzehntel oder so lang wie die zuletzt gezogene) |
+| **Klick** auf eine Note (oder Rechtsklick) | Note weg |
+| Note **ziehen** | verschieben (zeitlich und auf eine andere Taste / ein anderes Pad) |
+| **Rechten Rand** einer Note ziehen | länger oder kürzer machen |
+| Auf freier Stelle **ziehen** | Note setzen und gleich auf Länge ziehen |
+| **Klick auf einen Namen** links | Taste / Pad anhören |
+| **⊞ Gerade rücken** | schief gespielte Noten genau auf das Raster schieben |
+| **↶ Rückgängig** / **Strg+Z** | letzte Änderung zurück (auch eine ganze Aufnahme-Runde) |
+
+Aufnehmen geht wie unten beschrieben (● Aufnehmen oder REC ARM, auf die Eins warten, spielen).
+Die Noten erscheinen dann im Raster. Gut zu wissen bei Noten-Loops:
+
+- Sie folgen dem **Tempo**: BPM ändern, und der Loop bleibt im Takt.
+- **Sound wechseln** (für einen Tastenbereich), und der Loop spielt sofort mit dem neuen Sound.
+- **Knob-Drehungen werden nicht gemerkt**, nur Tasten und Pads (dafür gibt es den Klang-Loop).
+- **■ Stop** behält die schon aufgenommenen Noten. **Löschen** (oder SOLO + MUTE) lässt sich mit ↶ zurückholen.
+- Die **Länge** (1/2/4/8 Takte) lässt sich jederzeit ändern. Noten hinter dem Ende werden nur
+  ausgeblendet, nicht gelöscht.
+- Noten-Loops werden **gespeichert** und sind beim nächsten Start wieder da.
+
+#### Loops aufnehmen (beide Arten)
+
 ![Looper: Spur 5 und 7 laufen, Spur 6 nimmt gerade auf](docs/screenshots/loop-record.png)
 
 **Loop-Spur einrichten (einmal):** Spur auswählen (im MIDImix-Bild anklicken oder EDIT an →
-Fader der Spur bewegen) → im Spur-Editor unter *Auf dieser Spur* **∞ Loop** wählen. Die
+Fader der Spur bewegen) → im Spur-Editor unter *Auf dieser Spur* **♫ Noten-Loop** oder
+**∞ Klang-Loop** wählen (oder einfach **+ Neuer Loop** im ♫ Looper). Die
 **Länge** (1, 2, 4 oder 8 Takte) daneben einstellen. Das wird gespeichert, z. B. Spur 1–4 bleiben
 Lieder, Spur 5–8 sind Loops.
 
@@ -287,16 +333,19 @@ Fortschrittsbalken mit Taktstrichen.
   am Loop-Ende nicht abgeschnitten.
 - Wird der Beat gestartet, während Loops laufen, wartet er auf die nächste Eins und kommt im
   Takt dazu.
-- Die Länge steht beim Aufnehmen fest. Ändert man danach das Tempo, werden vorhandene Loops nicht
-  gedehnt (sie laufen dann neben dem Beat her). Also erst das Tempo einstellen.
+- Klang-Loops: Die Länge steht beim Aufnehmen fest. Ändert man danach das Tempo, werden sie nicht
+  gedehnt (sie laufen dann neben dem Beat her). Also erst das Tempo einstellen. Noten-Loops
+  folgen dem Tempo einfach.
 - **■ (Panik)** stoppt alle Loops und den Beat. Der Inhalt bleibt, REC ARM startet sie wieder.
-- Loops werden beim Beenden **nicht gespeichert**. **● Behalten** nimmt alles auf, was du hörst,
-  auch die Loops, als WAV + MIDI.
+- **Klang-Loops** werden beim Beenden **nicht gespeichert** (Noten-Loops schon). **● Behalten**
+  nimmt alles auf, was du hörst, auch die Loops, als WAV + MIDI (die Noten, die ein Noten-Loop
+  abspielt, stehen nicht in der MIDI-Datei).
 
 ### Kopfzeile
 
 - **EN / DE** – Sprache umschalten (English ↔ Deutsch, Standard: English), wird gespeichert
 - **● Controller** – verbundene Geräte. Klick: Eingänge wählen, **Pads einlernen**, Audio-Status
+- **♫ Looper an/aus** – eigener Looper-Bereich mit dem Noten-Raster, wird gespeichert
 - **MIDImix an/aus**
 - **Oszilloskop** – zeigt das Ausgangssignal
 - **Master** – Gesamtlautstärke

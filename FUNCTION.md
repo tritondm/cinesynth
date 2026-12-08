@@ -143,6 +143,42 @@ bar_start:    Armed → Rec (Länge = Takte × Taktlänge, fest) · StartArmed �
 - **SOLO** speichert jetzt beim *Loslassen* (`MixEv::SoloUp`), damit SOLO + MUTE nicht auch eine
   Aufnahme anlegt. Sendet das Gerät kein Note-Off für SOLO, speichert die GUI nach 1,2 s.
 
+## Noten-Loops (`DeckKind::Notes`, `engine.rs`: `note_loops_tick`, `main.rs`: `looper`, `note_roll`)
+
+```
+Live-Taste/Pad ──► note_on / hit_pad ──► loop_rec_on (Anschlag merken, `held[taste]`)
+                                      └► loop_rec_off (Länge steht fest) ──► LoopNoteEv ──bounded──► GUI
+GUI: cfg.decks[i].notes.push(…) ──► nächste Cmd::Config ──► Engine liest die Noten aus ihrer Config
+Engine (pro Block): note_loops_tick: fällige Noten → voice_on / trigger_drum mit src = Spur+1
+render_chunk: Stimmen/Drums mit src = Spur → nb[Spur] (L, R, Hall-, Echo-Send) ──► render_decks: EQ/Filter/Fader/Mute der Spur
+```
+
+- **Besitz:** Die Noten (`Deck.notes: Vec<LoopNote>`) gehören der **GUI** (in der Config, werden mit
+  gespeichert; leere Liste wird nicht geschrieben). Die Engine schreibt nie hinein (keine Allokation im
+  Audio-Thread), sie schickt aufgenommene Noten per `LoopNoteEv` (bounded, `try_send`) an die GUI,
+  die sie anhängt und mit der nächsten Config zurückschickt (≈ 1 Frame später, reicht für den
+  nächsten Durchgang).
+- **Zeit in Sechzehnteln**, nicht in Frames: `start`/`len` zählen ab dem Loop-Anfang. Position =
+  `clock_now() − lstart` modulo `loop_bars × 16`; `clock_now() = six − six_wait / step_len`. Daher
+  folgt der Loop jedem Tempo, und die Länge (1/2/4/8 Takte) lässt sich jederzeit ändern.
+  Eine Note klingt, wenn ihr nächster Zeitpunkt `q = start + L·⌈(p0 − start)/L⌉` im Block `[p0, p1)` liegt.
+- **Quelle je Stimme** (`Voice.src`, `Drum.src`): 0 = live, 1..=8 = Noten-Loop der Spur, 9 = Probehören
+  (`Cmd::Preview`, Klick im Raster). Live-Note-Off, Sustain und Mono-Stapel betreffen nur `src = 0`;
+  Loop-Stimmen lassen nach `Voice.left` Sechzehnteln los. Nur `src = 0` geht in Klang-Loops (`cl/cr`)
+  und ins MIDI des Rekorders.
+- **Zustände** wie beim Klang-Loop. Zusätzlich gleicht `note_loops_sync` (nach jeder Config und beim
+  Start) ab: `Empty` mit Noten → `Stopped`, `Stopped` ohne Noten → `Empty`. REC ARM bei vorhandenen
+  Noten startet den Loop (`StartArmed`) statt neu aufzunehmen. Stop behält die Noten.
+- **Was gemerkt wird:** Taste (wie gespielt, ohne Oktave des Sounds) + Sound-Slot aus der Keymap beim
+  Anschlag, bzw. Pad-Nummer (`sound = NOTE_PAD`, Länge 1/16). Oktave und Klang kommen beim Abspielen
+  aus dem aktuellen Sound.
+- **GUI:** `♫ Looper` in der Kopfzeile (`Config.show_looper`) zeigt eine eigene Karte (`App::looper`)
+  mit allen Loop-Spuren und **+ Neuer Loop** (erste freie Spur). Das Raster (`note_roll`): Zeilen =
+  sichtbarer MPK-Bereich ∪ benutzte Tasten, darunter Pads 1–8 (+ benutzte aus Bank B). Klick setzt
+  / löscht, Ziehen verschiebt (ganze Sechzehntel, Abstand zum Raster bleibt), rechter Rand ändert die
+  Länge. **Gerade rücken** = `quantize_notes`. **Rückgängig** (`App::undo`, max. 100, Strg+Z): Stand vor
+  jeder Änderung und vor jeder Aufnahme-Runde (`prev_loop_state`).
+
 ## Würfel und Hilfetexte
 
 - **🎲 Sound** (`App::dice_sound`): zufälliger Werks-Sound (außer *Init* und dem aktuellen),
@@ -203,7 +239,7 @@ Config {
     pad_notes:   [u8; 16],       // eingelernte Note je Pad
     pad_channel: u8,             // MIDI-Kanal der Pads (eingelernt, Standard 10)
     knobs:       [usize; 8],     // K1–K8 → Parameter-Index
-    decks:       [Deck; 8],      // MIDImix-Spuren: Lied oder Loop (kind, loop_bars), Pfad, Lautstärke, Mute, 3× (Fx, Wert)
+    decks:       [Deck; 8],      // MIDImix-Spuren: Lied, Klang- oder Noten-Loop (kind, loop_bars, notes), Pfad, Lautstärke, Mute, 3× (Fx, Wert)
     master, user_presets, song_dir, pad_layout
 }
 ```
@@ -407,6 +443,11 @@ sonst die eingebaute egui-Schrift. Zeitstempel für Aufnahmen über `date`, unte
 - `loop_tests` (engine.rs) – Loop nimmt sofort bzw. auf der „1“ auf, spielt nach der Länge ab,
   MUTE macht still, SOLO + MUTE löscht; Beat-Drums landen nicht im Loop; Overdub fügt hinzu;
   Panik stoppt, REC ARM startet wieder; ein während eines Loops gestarteter Beat kommt genau auf der „1“
+- `note_loop_records_notes_and_plays_them`, `note_loop_drawn_without_playing`, `quantize_snaps_to_grid`
+  (engine.rs) – Noten-Loop nimmt Taste (Start, Länge, Anschlag) und Pad auf, spielt sie in der nächsten
+  Runde über die Spur, lässt nach der Länge los; Live-Note-Off lässt Loop-Stimmen in Ruhe; MUTE, Stop,
+  REC ARM startet ohne neu aufzunehmen; gezeichnete Noten = startbereit; Probehören; Gerade rücken
+- `note_loop_is_saved` (model.rs) – Noten überstehen Speichern/Laden der Config
 - `migrate_user_config` – prüft das Laden/Umstellen einer echten Config:
   `CINESYNTH_TEST_CFG=~/.config/cinesynth/config.toml cargo test --release migrate -- --nocapture`
 
@@ -421,8 +462,10 @@ aseqdump -p "MIDI Mix"         # was sendet der MIDImix
 ## Bekannte Grenzen / Ideen
 
 - Tempo gilt global; Lieder auf dem MIDImix werden nicht automatisch angepasst (Tempo per Tap angleichen)
-- Loops: Länge wird beim Aufnehmen festgelegt, Tempo-Änderung danach dehnt sie nicht; kein Undo
-  für Overdubs; Loops werden nicht gespeichert; SOLO + MUTE und SOLO-Loslassen sind noch nicht
+- Klang-Loops: Länge wird beim Aufnehmen festgelegt, Tempo-Änderung danach dehnt sie nicht; kein Undo
+  für Overdubs; werden nicht gespeichert (Noten-Loops: alles davon geht). Noten-Loops merken keine
+  Knob-Bewegungen, und was sie abspielen, steht nicht im MIDI von „Behalten“; Noten kurz vor der „1“
+  (noch im Zustand Armed) gehen verloren; SOLO + MUTE und SOLO-Loslassen sind noch nicht
   am echten MIDImix geprüft
 - Beat-Stile sind fest eingebaut (noch kein eigener Step-Editor); Beat-Wechsel per Taste sofort, nicht erst am Taktende
 - Lieder werden komplett in den Speicher geladen (8 lange Lieder ≈ 400 MB)
@@ -445,3 +488,4 @@ aseqdump -p "MIDI Mix"         # was sendet der MIDImix
 8. Mehr Beats (Cinematic, Deep Techno, 4-Takt-Muster), Tempo einstellbar (inkl. Tap), Beats auf MIDI-Tasten, Oberfläche Deutsch/Englisch.
 9. Englisch als Standard, englische README mit Screenshots, Lautstärke-Kurve (Audio-Taper), Windows-Version und Arch-Paket (`paths.rs`, `packaging/`, Release-Workflow).
 10. Looper: jede MIDImix-Spur kann Lied oder Loop sein; Takt-Uhr für Beat und Loops, Aufnahme ab der „1“, Overdub, Löschen per SOLO + MUTE.
+11. Noten-Loops mit Raster (Piano Roll): sehen, ändern, ohne Spielen zusammenklicken, Gerade rücken, Rückgängig; eigener Looper-Bereich (♫ Looper) unabhängig vom MIDImix-Bild.

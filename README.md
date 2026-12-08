@@ -19,7 +19,8 @@ Colours follow the desktop theme live.
 
 - **MPK Mini** → plays synth sounds (keys) and drums/FX (pads)
 - **MIDImix** → 8 tracks, each holding a song (MP3/WAV/FLAC/OGG/M4A) or a **loop** you record live, with volume, start/stop and 3 tone knobs
-- **Looper**: record 1–8 bars from the MPK in time with the beat, overdub, stack loops on several tracks
+- **Looper**: record 1–8 bars from the MPK in time with the beat, overdub, stack loops on several tracks.
+  **Note loops** show what you played in a grid: change notes, or click a loop together without playing
 - Both controllers are **drawn on screen** and light up as you play
 - **EDIT mode**: touch what you want to change on the real device, then set it up right away
 - **● Keep**: the app is always listening. One click saves the last 3 minutes as WAV + MIDI
@@ -269,10 +270,53 @@ Any MIDImix track can be a **loop track** instead of a song track. Play somethin
 it gets recorded for 1, 2, 4 or 8 bars and then repeats in time with the beat. You can then
 record more on top (**overdub**), and stack several loops on several tracks.
 
+There are two kinds of loops:
+
+- **♫ Note loop** (recommended): remembers **which keys and pads** you play. You see the notes in
+  a grid and can change them, or click a loop together without playing at all.
+- **∞ Audio loop**: records the **sound** like a tape, knob turns included. You can't change the
+  notes afterwards.
+
+### The ♫ Looper (note loops)
+
+Click **♫ Looper** in the top bar. The looper opens as its own card. You don't need the MIDImix
+picture for it. **+ New loop** puts a note loop on the next free track. Each loop still sits on a
+MIDImix track (`Loop 3` = track 3), so its fader, MUTE and REC ARM keep working.
+
+![Looper with a note loop: keys at the top, pads at the bottom](docs/screenshots/loop-notes.png)
+
+The grid: **rows** = keys (high at the top, low at the bottom), below them the **pads**.
+**Columns** = sixteenths; the bold lines are bars (`1`, `2` …), the thinner ones beats (`1.2`, `1.3` …).
+A line runs across while the loop plays.
+
+| In the grid | What happens |
+|---|---|
+| **Click** an empty spot | add a note (one sixteenth, or as long as the last one you stretched) |
+| **Click** a note (or right-click) | remove it |
+| **Drag** a note | move it (in time and to another key / pad) |
+| **Drag the right edge** of a note | make it longer or shorter |
+| **Drag** in an empty spot | add a note and pull it to length straight away |
+| **Click a name** on the left | hear that key / pad |
+| **⊞ Snap to grid** | moves notes that were played slightly off exactly onto the grid |
+| **↶ Undo** / **Ctrl+Z** | take back the last change (also a whole recording pass) |
+
+Recording works as described below (● Record or REC ARM, wait for the one, play). The notes then
+show up in the grid. Good to know about note loops:
+
+- They follow the **tempo**: change BPM and the loop stays on the beat.
+- **Change the sound** of a key range and the loop plays with the new sound right away.
+- **Knob turns are not recorded**, only keys and pads (for that, use an audio loop).
+- **■ Stop** keeps the notes already recorded. **Clear** (or SOLO + MUTE) can be undone with ↶.
+- **Length** (1/2/4/8 bars) can be changed at any time. Notes beyond the end are hidden, not deleted.
+- Note loops are **saved** and are back the next time you start the app.
+
+### Recording loops (both kinds)
+
 ![Looper: tracks 5 and 7 are playing, track 6 is recording](docs/screenshots/loop-record.png)
 
 **Set up a loop track (once):** select the track (click it in the MIDImix picture, or EDIT on →
-move its fader) → in the track editor under *On this track* choose **∞ Loop**. Pick the
+move its fader) → in the track editor under *On this track* choose **♫ Note loop** or
+**∞ Audio loop** (or simply use **+ New loop** in the ♫ Looper). Pick the
 **length** (1, 2, 4 or 8 bars). The choice is saved; for example, tracks 1–4 can stay songs and
 tracks 5–8 can be loops.
 
@@ -310,12 +354,13 @@ and a progress bar with bar lines.
   off at the loop end.
 - If the beat is started while loops are playing, it waits for the next one and comes in on the
   beat.
-- The length is fixed when you record. Changing the tempo afterwards does not stretch existing
-  loops (they drift away from the beat), so set the tempo first.
+- Audio loops: the length is fixed when you record. Changing the tempo afterwards does not stretch
+  them (they drift away from the beat), so set the tempo first. Note loops just follow the tempo.
 - **■ (panic)** stops all loops and the beat. The loops keep their content; REC ARM starts
   them again.
-- Loops are **not saved** when you close the app. **● Keep** records everything you hear,
-  loops included, as WAV + MIDI.
+- **Audio loops** are **not saved** when you close the app, and their length doesn't follow a
+  later tempo change (note loops do both). **● Keep** records everything you hear, loops
+  included, as WAV + MIDI (notes of a note loop's playback are not in the MIDI file).
 
 ---
 
@@ -323,6 +368,7 @@ and a progress bar with bar lines.
 
 - **EN / DE**: switch language (English ↔ Deutsch), saved
 - **● Controllers**: connected devices. Click: choose inputs, **Learn pads**, audio status
+- **♫ Looper on/off**: the looper's own card with the note grid, saved
 - **MIDImix on/off**: shows the mixer with the 8 song tracks (default: off;
   it appears by itself when you touch the MIDImix in EDIT mode)
 - **Oscilloscope**: shows the output signal

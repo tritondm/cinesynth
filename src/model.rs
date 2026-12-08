@@ -727,12 +727,64 @@ pub fn eq_gain(v: f32) -> f32 {
     if v < 0.5 { (v / 0.5).powi(2) } else { 1.0 + (v - 0.5) * 2.0 }
 }
 
-/// Was auf einer MIDImix-Spur liegt: ein Lied von der Platte oder ein live aufgenommener Loop.
+/// Was auf einer MIDImix-Spur liegt: ein Lied von der Platte, ein Klang-Loop (nimmt den Ton auf)
+/// oder ein Noten-Loop (merkt sich Tasten und Pads, im Raster sicht- und änderbar).
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 pub enum DeckKind {
     #[default]
     Song,
+    /// Klang-Loop (Tonband)
     Loop,
+    /// Noten-Loop
+    Notes,
+}
+impl DeckKind {
+    pub fn is_loop(self) -> bool {
+        matches!(self, DeckKind::Loop | DeckKind::Notes)
+    }
+}
+
+/// `LoopNote::sound` für Pad-Schläge (dann ist `key` die Pad-Nummer)
+pub const NOTE_PAD: u8 = 255;
+
+/// Eine Note in einem Noten-Loop. Zeiten in Sechzehnteln ab dem Loop-Anfang,
+/// so folgt der Loop jedem Tempo.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+pub struct LoopNote {
+    pub start: f32,
+    pub len: f32,
+    /// Taste am MPK (wie gespielt, ohne Oktave des Sounds) bzw. Pad-Nummer
+    pub key: u8,
+    /// Sound-Slot, `NOTE_PAD` = Pad
+    pub sound: u8,
+    pub vel: u8,
+}
+impl LoopNote {
+    pub fn is_pad(&self) -> bool {
+        self.sound == NOTE_PAD
+    }
+}
+
+/// Noten aufs 1/16-Raster schieben, Längen auf ganze Sechzehntel (mind. eins).
+pub fn quantize_notes(notes: &mut Vec<LoopNote>, steps: f32) {
+    for n in notes.iter_mut() {
+        n.start = n.start.round();
+        if n.start >= steps {
+            n.start = 0.0; // knapp vor der „1“ gespielt gehört an den Anfang
+        }
+        n.len = n.len.round().max(1.0);
+    }
+    // dabei entstandene Doppelte entfernen
+    let mut seen: Vec<(i32, u8, u8)> = vec![];
+    notes.retain(|n| {
+        let k = (n.start as i32, n.key, n.sound);
+        if seen.contains(&k) {
+            false
+        } else {
+            seen.push(k);
+            true
+        }
+    });
 }
 
 /// Erlaubte Loop-Längen in Takten (4/4)
@@ -756,12 +808,15 @@ pub struct Deck {
     /// Länge eines neuen Loops in Takten (1, 2, 4, 8)
     #[serde(default = "default_loop_bars")]
     pub loop_bars: u8,
+    /// Inhalt eines Noten-Loops (wird mit gespeichert)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<LoopNote>,
 }
 
 impl Default for Deck {
     fn default() -> Self {
         let fx = [Fx::Hall, Fx::Echo, Fx::Filter];
-        Deck { path: None, vol: 0.8, mute: false, looped: false, fx, knob: fx.map(|f| f.neutral()), kind: DeckKind::Song, loop_bars: DEFAULT_LOOP_BARS }
+        Deck { path: None, vol: 0.8, mute: false, looped: false, fx, knob: fx.map(|f| f.neutral()), kind: DeckKind::Song, loop_bars: DEFAULT_LOOP_BARS, notes: vec![] }
     }
 }
 
@@ -852,6 +907,9 @@ pub struct Config {
     pub song_dir: String,
     #[serde(default)]
     pub show_midimix: bool,
+    /// eigener Looper-Bereich offen
+    #[serde(default)]
+    pub show_looper: bool,
     #[serde(default)]
     pub beat: BeatCfg,
     /// Taste → Beat: -1 = keiner, -2 = Beat stoppen, 0.. = Beat-Stil starten/wechseln
@@ -913,6 +971,7 @@ impl Default for Config {
             decks: vec![Deck::default(); NUM_DECKS],
             song_dir: default_song_dir(),
             show_midimix: false,
+            show_looper: false,
             beat: BeatCfg::default(),
             beat_keys: default_beat_keys(),
             english: true,
@@ -1121,6 +1180,23 @@ pub fn is_black(n: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn note_loop_is_saved() {
+        use super::*;
+        let mut c = Config::default();
+        c.decks[2].kind = DeckKind::Notes;
+        c.decks[2].notes = vec![
+            LoopNote { start: 0.0, len: 2.0, key: 60, sound: 1, vel: 100 },
+            LoopNote { start: 4.25, len: 1.0, key: 3, sound: NOTE_PAD, vel: 127 },
+        ];
+        let txt = toml::to_string_pretty(&c).unwrap();
+        let back: Config = toml::from_str(&txt).unwrap();
+        assert_eq!(back.decks[2], c.decks[2]);
+        assert!(back.decks[0].notes.is_empty());
+        // alte Config ohne Noten lädt weiter
+        assert!(!txt.contains("notes = []"), "leere Noten werden nicht geschrieben");
+    }
+
     #[test]
     fn volume_taper_is_even() {
         use super::vol_gain;

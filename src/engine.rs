@@ -26,6 +26,35 @@ pub enum Cmd {
     LoopPress(usize),
     LoopStop(usize),
     LoopClear(usize),
+    /// Note im Noten-Raster probehören (wird nirgends aufgenommen). `sound` = `NOTE_PAD` → Pad `key`
+    Preview { sound: u8, key: u8, on: bool },
+}
+
+/// Eine im Noten-Loop aufgenommene Note, von der Engine an die Oberfläche
+/// (die besitzt die Noten in der Config und schickt sie mit der nächsten Config zurück).
+#[derive(Clone, Copy, Debug)]
+pub struct LoopNoteEv {
+    pub deck: usize,
+    pub note: LoopNote,
+}
+
+/// Wer eine Stimme / einen Drum-Schlag ausgelöst hat: live (0), Noten-Loop einer Spur (1..=8)
+/// oder Probehören im Raster. Loop-Stimmen laufen über Fader/EQ/Mute ihrer Spur.
+const SRC_LIVE: u8 = 0;
+const SRC_PREVIEW: u8 = NUM_DECKS as u8 + 1;
+fn src_deck(src: u8) -> Option<usize> {
+    (1..=NUM_DECKS as u8).contains(&src).then(|| src as usize - 1)
+}
+
+/// Gehaltene Taste während ein Noten-Loop aufnimmt
+#[derive(Clone, Copy)]
+struct Held {
+    /// Anschlag auf der Takt-Uhr (Sechzehntel)
+    t: f64,
+    vel: u8,
+    sound: u8,
+    /// welche Spuren beim Anschlag aufgenommen haben (Bit je Spur)
+    decks: u8,
 }
 
 /// Zustand einer Loop-Spur (für die Oberfläche als u8 in `DeckStatus`).
@@ -139,6 +168,8 @@ struct DeckState {
     ls: LoopState,
     lpos: usize,
     llen: usize,
+    /// Noten-Loop: Anfang auf der Takt-Uhr (Sechzehntel)
+    lstart: f64,
 }
 
 /// Klang-Einstellungen einer Spur, einmal pro Block ausgerechnet.
@@ -348,6 +379,10 @@ struct Voice {
     gate: bool,
     held_by_sustain: bool,
     age: u64,
+    /// SRC_LIVE, Loop-Spur (1..=8) oder SRC_PREVIEW
+    src: u8,
+    /// nur Loop-Stimmen: Sechzehntel bis zum Loslassen
+    left: f32,
     ph: [f32; 4],
     env: Env,
     fenv: Env,
@@ -366,6 +401,8 @@ impl Voice {
             gate: false,
             held_by_sustain: false,
             age: 0,
+            src: SRC_LIVE,
+            left: 0.0,
             ph: [0.0, 0.25, 0.5, 0.0],
             env: Env::new(),
             fenv: Env::new(),
@@ -393,6 +430,7 @@ fn midi_hz(p: f32) -> f32 {
 struct Drum {
     active: bool,
     pad: usize,
+    src: u8,
     kind: DrumKind,
     t: f32,
     len: f32,
@@ -415,7 +453,7 @@ struct Drum {
 impl Drum {
     fn idle() -> Self {
         Drum {
-            active: false, pad: 0, kind: DrumKind::Off, t: 0.0, len: 0.0, ratio: 1.0, dm: 1.0,
+            active: false, pad: 0, src: SRC_LIVE, kind: DrumKind::Off, t: 0.0, len: 0.0, ratio: 1.0, dm: 1.0,
             amp: 0.0, rev: 0.0, dly: 0.0, ph: 0.0, f1: Svf::default(), f2: Svf::default(),
             tone: 0, tone_g: 0.0, tone_amt: 0.0, drive: 0.0,
         }
@@ -694,6 +732,11 @@ pub struct Engine {
     rec: Option<(Arc<Recorder>, crossbeam_channel::Sender<RecEv>)>,
     /// Taste → (Kanal, Tonhöhe) beim Anschlag, damit Note-Off passt
     rec_notes: [Option<(u8, u8)>; 128],
+    /// Noten-Loops: gehaltene Tasten (für die Länge) und Kanal zur Oberfläche
+    held: [Option<Held>; 128],
+    loop_tx: Option<crossbeam_channel::Sender<LoopNoteEv>>,
+    /// Klang der Noten-Loops je Spur: L, R, Hall-Send, Echo-Send
+    nb: [[[f32; CHUNK]; 4]; NUM_DECKS],
     beat_on: bool,
     /// Beat startet auf der nächsten „1“
     beat_pending: bool,
@@ -722,7 +765,7 @@ impl Engine {
     }
 
     pub fn with_status(sr: f32, cfg: Config, scope: Arc<Scope>, deck_status: Arc<DeckStatus>) -> Self {
-        Engine {
+        let mut e = Engine {
             sr,
             cfg,
             focus: 0,
@@ -742,6 +785,9 @@ impl Engine {
             deck_status,
             rec: None,
             rec_notes: [None; 128],
+            held: [None; 128],
+            loop_tx: None,
+            nb: [[[0.0; CHUNK]; 4]; NUM_DECKS],
             beat_on: false,
             beat_pending: false,
             beat_step: 0,
@@ -757,7 +803,10 @@ impl Engine {
             sdr: [0.0; CHUNK],
             srl: [0.0; CHUNK],
             srr: [0.0; CHUNK],
-        }
+        };
+        // gespeicherte Noten-Loops sind gleich startbereit
+        e.note_loops_sync();
+        e
     }
 
     pub fn handle(&mut self, c: Cmd) {
@@ -792,7 +841,7 @@ impl Engine {
                     self.sustain = val >= 64;
                     if !self.sustain {
                         for v in &mut self.voices {
-                            if v.held_by_sustain {
+                            if v.held_by_sustain && v.src == SRC_LIVE {
                                 v.held_by_sustain = false;
                                 v.release();
                             }
@@ -806,7 +855,27 @@ impl Engine {
                 _ => {}
             },
             Cmd::Bend(b) => self.bend = b * 2.0,
-            Cmd::Config(c) => self.cfg = *c,
+            Cmd::Config(c) => {
+                self.cfg = *c;
+                self.note_loops_sync();
+            }
+            Cmd::Preview { sound, key, on } => {
+                if sound == NOTE_PAD {
+                    if let Some(p) = self.cfg.pads.get(key as usize).copied().filter(|_| on) {
+                        self.trigger_drum(p, key as usize, 0.8, SRC_PREVIEW);
+                    }
+                } else if (sound as usize) < NUM_SOUNDS {
+                    if on {
+                        self.voice_on(sound as usize, key, 0.8, SRC_PREVIEW, 0.0);
+                    } else {
+                        for v in &mut self.voices {
+                            if v.src == SRC_PREVIEW && v.gate && v.input_note == key {
+                                v.release();
+                            }
+                        }
+                    }
+                }
+            }
             Cmd::Focus(f) => self.focus = f.min(NUM_SOUNDS - 1),
             Cmd::PadHit(i, v) => self.hit_pad(i, v),
             Cmd::Panic => self.panic(),
@@ -817,6 +886,7 @@ impl Engine {
                 _ => self.cfg.apply_mix(m),
             },
             Cmd::LoopBuf(i, b) => {
+                self.voices_off(i as u8 + 1);
                 let d = &mut self.decks[i];
                 d.lp = b;
                 d.ls = LoopState::Empty;
@@ -842,6 +912,11 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Kanal, über den aufgenommene Noten der Noten-Loops zur Oberfläche gehen.
+    pub fn attach_loop_tx(&mut self, tx: crossbeam_channel::Sender<LoopNoteEv>) {
+        self.loop_tx = Some(tx);
     }
 
     pub fn attach_recorder(&mut self, r: Arc<Recorder>, tx: crossbeam_channel::Sender<RecEv>) {
@@ -874,6 +949,25 @@ impl Engine {
         let sr = self.sr;
         for (i, d) in self.decks.iter_mut().enumerate() {
             let cfg = &self.cfg.decks[i];
+            if cfg.kind == DeckKind::Notes {
+                // Stimmen dieses Loops (auch ausklingende) durch EQ/Filter/Fader der Spur
+                let fx = DeckFx::new(cfg, sr);
+                let target = if cfg.mute { 0.0 } else { vol_gain(cfg.vol) };
+                let b = &self.nb[i];
+                for k in 0..n {
+                    let x = fx.run(d, [b[0][k], b[1][k]]);
+                    d.gain += (target - d.gain) * 0.002;
+                    let (l, r) = (x[0] * d.gain, x[1] * d.gain);
+                    let (rv, dy) = (b[2][k] * d.gain, b[3][k] * d.gain);
+                    self.dl[k] += l;
+                    self.dr[k] += r;
+                    self.srl[k] += rv + l * fx.rev;
+                    self.srr[k] += rv + r * fx.rev;
+                    self.sdl[k] += dy + l * fx.dly;
+                    self.sdr[k] += dy + r * fx.dly;
+                }
+                continue;
+            }
             if cfg.kind == DeckKind::Loop {
                 let Some(buf) = d.lp.clone() else { continue };
                 if !matches!(d.ls, LoopState::Rec | LoopState::Play | LoopState::Dub) || d.llen == 0 {
@@ -959,7 +1053,153 @@ impl Engine {
     // ------------------------------------------------------------ Looper
 
     fn is_loop(&self, i: usize) -> bool {
-        self.cfg.decks[i].kind == DeckKind::Loop
+        self.cfg.decks[i].kind.is_loop()
+    }
+
+    fn is_note_loop(&self, i: usize) -> bool {
+        self.cfg.decks[i].kind == DeckKind::Notes
+    }
+
+    /// Alle Stimmen einer Quelle loslassen (z. B. Loop-Spur gestoppt)
+    fn voices_off(&mut self, src: u8) {
+        for v in &mut self.voices {
+            if v.src == src && v.gate {
+                v.release();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ Noten-Loops
+
+    /// Frames je Sechzehntel beim eingestellten Tempo
+    fn step_len(&self) -> f64 {
+        self.sr as f64 * 60.0 / self.cfg.beat.bpm.clamp(BPM_MIN, BPM_MAX) as f64 / 4.0
+    }
+
+    /// Jetzt auf der Takt-Uhr in Sechzehnteln (Ende des zuletzt gerechneten Blocks)
+    fn clock_now(&self) -> f64 {
+        self.six as f64 - self.six_wait / self.step_len()
+    }
+
+    /// Länge eines Noten-Loops in Sechzehnteln
+    fn note_steps(&self, i: usize) -> f64 {
+        self.cfg.decks[i].loop_bars.max(1) as f64 * 16.0
+    }
+
+    /// Position im Noten-Loop (Sechzehntel, 0..Länge) zu einem Zeitpunkt der Takt-Uhr
+    fn loop_pos(&self, i: usize, t: f64) -> f64 {
+        (t - self.decks[i].lstart).rem_euclid(self.note_steps(i))
+    }
+
+    fn note_loop_recording(&self, i: usize) -> bool {
+        self.is_note_loop(i) && matches!(self.decks[i].ls, LoopState::Rec | LoopState::Dub)
+    }
+
+    fn emit_loop_note(&self, deck: usize, note: LoopNote) {
+        if let Some(tx) = &self.loop_tx {
+            let _ = tx.try_send(LoopNoteEv { deck, note });
+        }
+    }
+
+    /// Taste live angeschlagen: merken, wenn gerade ein Noten-Loop aufnimmt
+    fn loop_rec_on(&mut self, key: u8, vel: u8, sound: u8) {
+        let mut decks = 0u8;
+        for d in 0..NUM_DECKS {
+            if self.note_loop_recording(d) {
+                decks |= 1 << d;
+            }
+        }
+        self.held[key as usize] = (decks != 0).then(|| Held { t: self.clock_now(), vel, sound, decks });
+    }
+
+    /// Taste losgelassen: jetzt steht die Länge fest → Note an die Oberfläche
+    fn loop_rec_off(&mut self, key: u8) {
+        let Some(h) = self.held[key as usize].take() else { return };
+        let now = self.clock_now();
+        for d in 0..NUM_DECKS {
+            if h.decks & (1 << d) == 0 || !self.is_note_loop(d) {
+                continue;
+            }
+            let steps = self.note_steps(d);
+            let start = self.loop_pos(d, h.t) as f32;
+            let len = (now - h.t).clamp(0.25, steps) as f32;
+            self.emit_loop_note(d, LoopNote { start, len, key, sound: h.sound, vel: h.vel });
+        }
+    }
+
+    fn play_loop_note(&mut self, i: usize, n: LoopNote) {
+        let vel = n.vel as f32 / 127.0;
+        let src = i as u8 + 1;
+        if n.is_pad() {
+            if let Some(p) = self.cfg.pads.get(n.key as usize).copied() {
+                self.trigger_drum(p, n.key as usize, vel, src);
+            }
+        } else if (n.sound as usize) < NUM_SOUNDS {
+            self.voice_on(n.sound as usize, n.key, vel, src, n.len);
+        }
+    }
+
+    /// Nach einer neuen Config: Noten-Loop mit Noten ist „gestoppt“, ohne Noten „leer“;
+    /// Spuren, die kein Noten-Loop mehr sind, verstummen.
+    fn note_loops_sync(&mut self) {
+        for i in 0..NUM_DECKS {
+            if !self.is_note_loop(i) {
+                if self.voices.iter().any(|v| v.src == i as u8 + 1 && v.gate) {
+                    self.voices_off(i as u8 + 1);
+                }
+                continue;
+            }
+            let has = !self.cfg.decks[i].notes.is_empty();
+            let d = &mut self.decks[i];
+            d.ls = match d.ls {
+                LoopState::Empty if has => LoopState::Stopped,
+                LoopState::Stopped if !has => LoopState::Empty,
+                s => s,
+            };
+            self.loop_status(i);
+        }
+    }
+
+    /// Pro Block: fällige Noten der laufenden Noten-Loops anschlagen, abgelaufene loslassen.
+    /// Allokiert nichts.
+    fn note_loops_tick(&mut self, n: usize) {
+        let adv = n as f64 / self.step_len();
+        for v in &mut self.voices {
+            if src_deck(v.src).is_some() && v.gate {
+                v.left -= adv as f32;
+                if v.left <= 0.0 {
+                    v.release();
+                }
+            }
+        }
+        let now = self.clock_now();
+        for i in 0..NUM_DECKS {
+            if !self.is_note_loop(i) || !matches!(self.decks[i].ls, LoopState::Rec | LoopState::Play | LoopState::Dub) {
+                continue;
+            }
+            let steps = self.note_steps(i);
+            let p1 = now - self.decks[i].lstart;
+            let p0 = p1 - adv;
+            if self.decks[i].ls == LoopState::Rec && p1 >= steps {
+                self.decks[i].ls = LoopState::Play;
+            }
+            for k in 0..self.cfg.decks[i].notes.len() {
+                let nt = self.cfg.decks[i].notes[k];
+                let st = nt.start as f64;
+                if !(0.0..steps).contains(&st) {
+                    continue;
+                }
+                // nächster Zeitpunkt dieser Note ab p0 (der Loop wiederholt sich alle `steps`)
+                let q = st + steps * ((p0 - st) / steps).ceil();
+                if q < p1 {
+                    self.play_loop_note(i, nt);
+                }
+            }
+            let d = &mut self.decks[i];
+            d.lpos = (p1.rem_euclid(steps) * 1000.0) as usize;
+            d.llen = (steps * 1000.0) as usize;
+            self.loop_status(i);
+        }
     }
 
     fn loop_status(&self, i: usize) {
@@ -983,11 +1223,17 @@ impl Engine {
     }
 
     fn loop_press(&mut self, i: usize) {
-        if self.decks[i].lp.is_none() {
+        let notes = self.is_note_loop(i);
+        if !notes && self.decks[i].lp.is_none() {
             return;
         }
+        let has_notes = notes && !self.cfg.decks[i].notes.is_empty();
         use LoopState::*;
         let next = match self.decks[i].ls {
+            Empty | Stopped if has_notes => {
+                self.restart_clock_if_idle();
+                StartArmed
+            }
             Empty => {
                 self.restart_clock_if_idle();
                 Armed
@@ -1008,8 +1254,12 @@ impl Engine {
 
     fn loop_stop(&mut self, i: usize) {
         use LoopState::*;
+        self.voices_off(i as u8 + 1);
+        // Noten-Loop: was schon aufgenommen ist, bleibt
+        let keep = self.is_note_loop(i) && !self.cfg.decks[i].notes.is_empty();
         let d = &mut self.decks[i];
         d.ls = match d.ls {
+            _ if keep => Stopped,
             Armed | Rec | Empty => Empty,
             _ => Stopped,
         };
@@ -1021,6 +1271,7 @@ impl Engine {
     }
 
     fn loop_clear(&mut self, i: usize) {
+        self.voices_off(i as u8 + 1);
         let d = &mut self.decks[i];
         d.ls = LoopState::Empty;
         d.llen = 0;
@@ -1033,6 +1284,22 @@ impl Engine {
         let bar = self.sr as f64 * 60.0 / self.cfg.beat.bpm.clamp(BPM_MIN, BPM_MAX) as f64 * 4.0;
         for i in 0..NUM_DECKS {
             let bars = self.cfg.decks[i].loop_bars as f64;
+            if self.cfg.decks[i].kind == DeckKind::Notes {
+                let six = self.six as f64;
+                let c = &self.cfg.decks[i];
+                let d = &mut self.decks[i];
+                match d.ls {
+                    LoopState::Armed => {
+                        d.ls = LoopState::Rec;
+                        d.gain = if c.mute { 0.0 } else { vol_gain(c.vol) };
+                    }
+                    LoopState::StartArmed => d.ls = LoopState::Play,
+                    _ => continue,
+                }
+                d.lstart = six;
+                self.loop_status(i);
+                continue;
+            }
             let d = &mut self.decks[i];
             let Some(buf) = &d.lp else { continue };
             match d.ls {
@@ -1079,9 +1346,18 @@ impl Engine {
         }
     }
 
+    /// Pad live angeschlagen (MPK oder Klick): spielen und in aufnehmende Noten-Loops schreiben.
     fn hit_pad(&mut self, i: usize, vel: f32) {
         let Some(p) = self.cfg.pads.get(i).copied() else { return };
-        self.trigger_drum(p, i, vel);
+        self.trigger_drum(p, i, vel, SRC_LIVE);
+        let now = self.clock_now();
+        let vel = (vel * 127.0).clamp(1.0, 127.0) as u8;
+        for d in 0..NUM_DECKS {
+            if self.note_loop_recording(d) {
+                let start = self.loop_pos(d, now) as f32;
+                self.emit_loop_note(d, LoopNote { start, len: 1.0, key: i as u8, sound: NOTE_PAD, vel });
+            }
+        }
     }
 
     fn beat_active(&self) -> bool {
@@ -1134,13 +1410,13 @@ impl Engine {
             pad.decay = (t.decay + b.length - 0.5).clamp(0.0, 1.0);
             pad.tune = t.tune + b.tune_semis();
             pad.reverb = b.reverb_for(pad.reverb);
-            self.trigger_drum(pad, usize::MAX, vel);
+            self.trigger_drum(pad, usize::MAX, vel, SRC_LIVE);
         }
         self.deck_status.beat_step.store(self.beat_step as i32, Ordering::Relaxed);
         self.beat_step = (self.beat_step + 1) % BEAT_LOOP;
     }
 
-    fn trigger_drum(&mut self, p: Pad, i: usize, vel: f32) {
+    fn trigger_drum(&mut self, p: Pad, i: usize, vel: f32, src: u8) {
         if p.kind == DrumKind::Off {
             return;
         }
@@ -1161,12 +1437,15 @@ impl Engine {
                     .max_by(|&a, &b| self.drums[a].t.partial_cmp(&self.drums[b].t).unwrap())
                     .unwrap()
             });
-        let gm = gm_drum(p.kind);
-        self.rec_ev(9, gm, (vel * 127.0).clamp(1.0, 127.0) as u8, true);
+        if src == SRC_LIVE {
+            let gm = gm_drum(p.kind);
+            self.rec_ev(9, gm, (vel * 127.0).clamp(1.0, 127.0) as u8, true);
+        }
         let dm = 0.25 * 16f32.powf(p.decay);
         self.drums[slot] = Drum {
             active: true,
             pad: i,
+            src,
             kind: p.kind,
             t: 0.0,
             len: drum_len(p.kind, dm),
@@ -1210,17 +1489,27 @@ impl Engine {
         }
         self.rec_ev(ch, pitch_i, (vel * 127.0).clamp(1.0, 127.0) as u8, true);
         self.rec_notes[note as usize] = Some((ch, pitch_i));
+        self.loop_rec_on(note, (vel * 127.0).clamp(1.0, 127.0) as u8, s as u8);
+        self.voice_on(s, note, vel, SRC_LIVE, 0.0);
+    }
+
+    /// Stimme für Sound `s` anschlagen. `src`: wer spielt (live, Loop-Spur, Probehören);
+    /// `left`: bei Loop-Stimmen die Länge in Sechzehnteln.
+    fn voice_on(&mut self, s: usize, note: u8, vel: f32, src: u8, left: f32) {
         let snd = &self.cfg.sounds[s];
         let pitch = note as f32 + snd.octave as f32 * 12.0;
         self.age += 1;
         if snd.mono {
-            self.mono_stack[s].retain(|&n| n != note);
-            self.mono_stack[s].push(note);
-            if let Some(v) = self.voices.iter_mut().find(|v| v.sound == s && v.active() && v.gate) {
+            if src == SRC_LIVE {
+                self.mono_stack[s].retain(|&n| n != note);
+                self.mono_stack[s].push(note);
+            }
+            if let Some(v) = self.voices.iter_mut().find(|v| v.sound == s && v.src == src && v.active() && v.gate) {
                 v.input_note = note;
                 v.pitch = pitch;
                 v.vel = vel;
                 v.held_by_sustain = false;
+                v.left = left;
                 return;
             }
         }
@@ -1228,7 +1517,7 @@ impl Engine {
         let idx = self
             .voices
             .iter()
-            .position(|v| v.active() && v.sound == s && v.input_note == note)
+            .position(|v| v.active() && v.sound == s && v.src == src && v.input_note == note)
             .or_else(|| self.voices.iter().position(|v| !v.active()))
             .unwrap_or_else(|| {
                 let released = self.voices.iter().enumerate().filter(|(_, v)| !v.gate).min_by_key(|(_, v)| v.age);
@@ -1255,6 +1544,8 @@ impl Engine {
         v.vel = vel;
         v.gate = true;
         v.held_by_sustain = false;
+        v.src = src;
+        v.left = left;
         v.age = self.age;
         v.env.stage = Stage::Attack;
         v.fenv.stage = Stage::Attack;
@@ -1264,6 +1555,7 @@ impl Engine {
         if let Some((pc, pp)) = self.rec_notes[note as usize].take() {
             self.rec_ev(pc, pp, 0, false);
         }
+        self.loop_rec_off(note);
         // Mono-Sounds: zurück zur vorherigen gehaltenen Taste
         for s in 0..NUM_SOUNDS {
             if !self.cfg.sounds[s].mono {
@@ -1275,7 +1567,7 @@ impl Engine {
             if was_top {
                 if let Some(&prev) = st.last() {
                     let oct = self.cfg.sounds[s].octave as f32 * 12.0;
-                    if let Some(v) = self.voices.iter_mut().find(|v| v.sound == s && v.gate && v.input_note == note) {
+                    if let Some(v) = self.voices.iter_mut().find(|v| v.sound == s && v.src == SRC_LIVE && v.gate && v.input_note == note) {
                         v.input_note = prev;
                         v.pitch = prev as f32 + oct;
                     }
@@ -1285,7 +1577,7 @@ impl Engine {
         }
         let sus = self.sustain;
         for v in &mut self.voices {
-            if v.gate && v.input_note == note {
+            if v.gate && v.src == SRC_LIVE && v.input_note == note {
                 if sus {
                     v.held_by_sustain = true;
                 } else {
@@ -1299,6 +1591,11 @@ impl Engine {
         let sr = self.sr;
         for b in [&mut self.dl, &mut self.dr, &mut self.sdl, &mut self.sdr, &mut self.srl, &mut self.srr, &mut self.cl, &mut self.cr, &mut self.crv, &mut self.cdy] {
             b[..n].fill(0.0);
+        }
+        for d in self.nb.iter_mut() {
+            for b in d.iter_mut() {
+                b[..n].fill(0.0);
+            }
         }
         // LFOs
         let mut lfo = [0.0f32; NUM_SOUNDS];
@@ -1362,6 +1659,8 @@ impl Engine {
             let vol = vol_gain(p[VOLUME]) * 1.4 * (0.35 + 0.65 * v.vel) * 0.9;
             let (sd, srv) = (p[DELAY] * p[DELAY], p[REVERB] * p[REVERB]);
             let (w1, w2) = (snd.wave1, snd.wave2);
+            let deck = src_deck(v.src);
+            let capture = v.src == SRC_LIVE;
             for i in 0..n {
                 let a = osc(w1, v.ph[0], inc[0]);
                 let b = osc(w1, v.ph[1], inc[1]);
@@ -1381,16 +1680,27 @@ impl Engine {
                 v.fenv.step(fainc, fdcoef, 0.0, rcoef);
                 let e = v.env.level * vol;
                 let (ol, or) = (yl * e, yr * e);
+                if let Some(k) = deck {
+                    // Noten-Loop: geht über die Spur (Fader, EQ, Mute)
+                    let b = &mut self.nb[k];
+                    b[0][i] += ol;
+                    b[1][i] += or;
+                    b[2][i] += (ol + or) * 0.5 * srv;
+                    b[3][i] += (ol + or) * 0.5 * sd;
+                    continue;
+                }
                 self.dl[i] += ol;
                 self.dr[i] += or;
                 self.sdl[i] += ol * sd;
                 self.sdr[i] += or * sd;
                 self.srl[i] += ol * srv;
                 self.srr[i] += or * srv;
-                self.cl[i] += ol;
-                self.cr[i] += or;
-                self.crv[i] += (ol + or) * 0.5 * srv;
-                self.cdy[i] += (ol + or) * 0.5 * sd;
+                if capture {
+                    self.cl[i] += ol;
+                    self.cr[i] += or;
+                    self.crv[i] += (ol + or) * 0.5 * srv;
+                    self.cdy[i] += (ol + or) * 0.5 * sd;
+                }
             }
         }
         // Drums
@@ -1399,12 +1709,21 @@ impl Engine {
                 continue;
             }
             let (rv, dy) = (d.rev * d.rev, d.dly * d.dly);
-            let capture = d.pad != usize::MAX; // Beat-Drums kommen nicht in den Loop
+            let capture = d.pad != usize::MAX && d.src == SRC_LIVE; // Beat-Drums kommen nicht in den Loop
+            let deck = src_deck(d.src);
             for i in 0..n {
                 if !d.active {
                     break;
                 }
                 let s = d.sample(sr, &mut self.rng);
+                if let Some(k) = deck {
+                    let b = &mut self.nb[k];
+                    b[0][i] += s;
+                    b[1][i] += s;
+                    b[2][i] += s * rv;
+                    b[3][i] += s * dy;
+                    continue;
+                }
                 self.dl[i] += s;
                 self.dr[i] += s;
                 self.srl[i] += s * rv;
@@ -1430,6 +1749,7 @@ impl Engine {
         while f < frames {
             let n = CHUNK.min(frames - f);
             self.clock_tick(n);
+            self.note_loops_tick(n);
             self.render_chunk(n);
             self.render_decks(n);
             for i in 0..n {
@@ -1700,6 +2020,121 @@ mod loop_tests {
         e.handle(Cmd::Mix(MixEv::SoloMute(0)));
         assert_eq!(e.decks[0].ls, LoopState::Empty);
         assert_eq!(e.deck_status.loop_state(0), LoopState::Empty);
+    }
+
+    /// Noten-Loop: 1 Takt bei 120 BPM = 16 Sechzehntel à 6000 Frames
+    fn note_looper() -> (Engine, crossbeam_channel::Receiver<LoopNoteEv>) {
+        let (mut e, _) = looper();
+        let mut cfg = e.cfg.clone();
+        cfg.decks[0].kind = DeckKind::Notes;
+        e.handle(Cmd::LoopBuf(0, None));
+        e.handle(Cmd::Config(Box::new(cfg)));
+        let (tx, rx) = crossbeam_channel::bounded(100);
+        e.attach_loop_tx(tx);
+        (e, rx)
+    }
+
+    #[test]
+    fn note_loop_records_notes_and_plays_them() {
+        let (mut e, rx) = note_looper();
+        let step = 6000;
+        e.handle(Cmd::LoopPress(0)); // nichts läuft → Aufnahme sofort
+        rms(&mut e, 32);
+        assert_eq!(e.decks[0].ls, LoopState::Rec);
+        // auf Schritt 4 (Schlag 2) eine Taste, zwei Sechzehntel lang; auf Schritt 8 ein Pad
+        rms(&mut e, step * 4 - 32);
+        e.handle(Cmd::Note { ch: 0, note: 64, vel: 100, on: true });
+        rms(&mut e, step * 2);
+        e.handle(Cmd::Note { ch: 0, note: 64, vel: 0, on: false });
+        rms(&mut e, step * 2);
+        e.handle(Cmd::PadHit(0, 0.8));
+        let got: Vec<LoopNoteEv> = rx.try_iter().collect();
+        assert_eq!(got.len(), 2, "Taste + Pad aufgenommen: {got:?}");
+        let key = got.iter().find(|g| !g.note.is_pad()).unwrap().note;
+        let pad = got.iter().find(|g| g.note.is_pad()).unwrap().note;
+        println!("key {key:?}  pad {pad:?}");
+        assert!((key.start - 4.0).abs() < 0.05, "Start auf Schritt 4");
+        assert!((key.len - 2.0).abs() < 0.05, "zwei Sechzehntel lang");
+        assert_eq!((key.key, key.sound, key.vel), (64, 0, 100));
+        assert!((pad.start - 8.0).abs() < 0.05 && pad.key == 0);
+        // Oberfläche übernimmt die Noten in die Config
+        let mut cfg = e.cfg.clone();
+        cfg.decks[0].notes = got.iter().map(|g| g.note).collect();
+        e.handle(Cmd::Config(Box::new(cfg.clone())));
+        rms(&mut e, step * 8);
+        assert_eq!(e.decks[0].ls, LoopState::Play, "nach einem Takt spielt der Loop");
+        silence_voices(&mut e);
+        // zweite Runde: bis kurz vor Schritt 4 still, dann klingt die Note über die Spur
+        assert!(rms(&mut e, step * 4 - 64) < 1e-3, "vor der Note still");
+        rms(&mut e, 128);
+        assert!(e.voices.iter().any(|v| v.gate && v.src == 1 && v.input_note == 64), "Loop schlägt die Note an");
+        let on = rms(&mut e, step);
+        println!("note loop plays: rms {on:.4}");
+        assert!(on > 0.01, "Loop ist zu hören");
+        // nach zwei Sechzehnteln wieder losgelassen
+        rms(&mut e, step + 200);
+        assert!(!e.voices.iter().any(|v| v.gate && v.src == 1), "Note wieder losgelassen");
+        // Pad auf Schritt 8 kommt über die Spur
+        rms(&mut e, step * 2);
+        assert!(e.drums.iter().any(|d| d.active && d.src == 1), "Pad aus dem Loop");
+        // Live-Note-Off lässt Loop-Stimmen in Ruhe
+        let mut cfg2 = cfg.clone();
+        cfg2.decks[0].notes = vec![LoopNote { start: 0.0, len: 15.0, key: 60, sound: 0, vel: 100 }];
+        e.handle(Cmd::Config(Box::new(cfg2)));
+        rms(&mut e, step * 9); // über die „1“ der nächsten Runde
+        assert!(e.voices.iter().any(|v| v.gate && v.src == 1 && v.input_note == 60));
+        e.handle(Cmd::Note { ch: 0, note: 60, vel: 0, on: false });
+        assert!(e.voices.iter().any(|v| v.gate && v.src == 1 && v.input_note == 60), "Loop-Stimme bleibt");
+        // MUTE: still; Stop: Inhalt bleibt, Zustand Stopped
+        let mut m = e.cfg.clone();
+        m.decks[0].mute = true;
+        e.handle(Cmd::Config(Box::new(m)));
+        rms(&mut e, 4800);
+        assert!(rms(&mut e, 4800) < 1e-3, "MUTE macht still");
+        e.handle(Cmd::LoopStop(0));
+        assert_eq!(e.decks[0].ls, LoopState::Stopped);
+        assert!(!e.voices.iter().any(|v| v.gate && v.src == 1));
+        // REC ARM startet ihn wieder (Noten vorhanden → kein neues Aufnehmen)
+        e.handle(Cmd::Mix(MixEv::Rec(0)));
+        assert_eq!(e.decks[0].ls, LoopState::StartArmed);
+        rms(&mut e, 64);
+        assert_eq!(e.decks[0].ls, LoopState::Play);
+    }
+
+    #[test]
+    fn note_loop_drawn_without_playing() {
+        let (mut e, _rx) = note_looper();
+        let mut cfg = e.cfg.clone();
+        cfg.decks[0].notes = vec![LoopNote { start: 0.0, len: 1.0, key: 3, sound: NOTE_PAD, vel: 120 }];
+        e.handle(Cmd::Config(Box::new(cfg.clone())));
+        assert_eq!(e.decks[0].ls, LoopState::Stopped, "gezeichnete Noten = startbereit");
+        e.handle(Cmd::LoopPress(0));
+        rms(&mut e, 64);
+        assert_eq!(e.decks[0].ls, LoopState::Play);
+        assert!(e.drums.iter().any(|d| d.active && d.src == 1 && d.pad == 3));
+        // Probehören klingt, wird aber nicht aufgenommen und geht nicht über die Spur
+        e.handle(Cmd::Preview { sound: 0, key: 70, on: true });
+        assert!(e.voices.iter().any(|v| v.gate && v.src == SRC_PREVIEW));
+        e.handle(Cmd::Preview { sound: 0, key: 70, on: false });
+        assert!(!e.voices.iter().any(|v| v.gate && v.src == SRC_PREVIEW));
+        // alle Noten weg → leer
+        cfg.decks[0].notes.clear();
+        e.handle(Cmd::LoopStop(0));
+        e.handle(Cmd::Config(Box::new(cfg)));
+        assert_eq!(e.decks[0].ls, LoopState::Empty);
+    }
+
+    #[test]
+    fn quantize_snaps_to_grid() {
+        let mut n = vec![
+            LoopNote { start: 3.8, len: 1.7, key: 60, sound: 0, vel: 90 },
+            LoopNote { start: 4.2, len: 0.3, key: 60, sound: 0, vel: 90 },
+            LoopNote { start: 15.7, len: 0.6, key: 62, sound: 0, vel: 90 },
+        ];
+        quantize_notes(&mut n, 16.0);
+        assert_eq!(n.len(), 2, "doppelte Note auf Schritt 4 zusammengefasst");
+        assert_eq!((n[0].start, n[0].len), (4.0, 2.0));
+        assert_eq!((n[1].start, n[1].len), (0.0, 1.0), "knapp vor der 1 → an den Anfang");
     }
 
     #[test]

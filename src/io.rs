@@ -175,6 +175,7 @@ pub fn start_audio(
     scope: Arc<Scope>,
     status: Arc<crate::engine::DeckStatus>,
     rec: (Arc<crate::rec::Recorder>, Sender<crate::rec::RecEv>),
+    loop_tx: Sender<crate::engine::LoopNoteEv>,
 ) -> Result<Audio, String> {
     let host = cpal::default_host();
     let dev = host.default_output_device().ok_or(crate::lang::l("kein Audio-Ausgang gefunden", "no audio output found"))?;
@@ -185,6 +186,7 @@ pub fn start_audio(
     sc.buffer_size = cpal::BufferSize::Fixed(256);
     let mut engine = Engine::with_status(sr, cfg.clone(), scope.clone(), status.clone());
     engine.attach_recorder(rec.0.clone(), rec.1.clone());
+    engine.attach_loop_tx(loop_tx.clone());
 
     let make = |sc: cpal::StreamConfig, mut engine: Engine, rx: Receiver<Cmd>| {
         dev.build_output_stream(
@@ -206,6 +208,7 @@ pub fn start_audio(
             sc.buffer_size = cpal::BufferSize::Default;
             engine = Engine::with_status(sr, cfg, scope, status);
             engine.attach_recorder(rec.0, rec.1);
+            engine.attach_loop_tx(loop_tx);
             make(sc, engine, rx).map_err(|e| e.to_string())?
         }
     };

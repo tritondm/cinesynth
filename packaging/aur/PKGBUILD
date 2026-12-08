@@ -2,7 +2,7 @@
 # This is the PKGBUILD that goes to the AUR (aur.archlinux.org/cinesynth.git).
 # After a new release: bump pkgver, run `updpkgsums` and `makepkg --printsrcinfo > .SRCINFO`.
 pkgname=cinesynth
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Synth, drum machine and song mixer for the Akai MPK Mini MK3 and Akai MIDImix"
 arch=('x86_64' 'aarch64')

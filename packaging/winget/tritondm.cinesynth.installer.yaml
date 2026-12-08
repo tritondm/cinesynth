@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 PackageIdentifier: tritondm.cinesynth
-PackageVersion: 0.2.1
+PackageVersion: 0.3.0
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -9,7 +9,7 @@ NestedInstallerFiles:
 ReleaseDate: 2026-11-29
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/tritondm/cinesynth/releases/download/v0.2.1/cinesynth-0.2.1-windows-x86_64.zip
+    InstallerUrl: https://github.com/tritondm/cinesynth/releases/download/v0.3.0/cinesynth-0.3.0-windows-x86_64.zip
     InstallerSha256: REPLACE_WITH_SHA256_OF_THE_RELEASE_ZIP
 ManifestType: installer
 ManifestVersion: 1.10.0
